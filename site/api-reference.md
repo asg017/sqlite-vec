@@ -49,12 +49,17 @@ select vec_f32(X'AA');
 
 ### `vec_int8(vector)` {#vec_int8}
 
-Creates a 8-bit integer vector from a BLOB or JSON text. If a BLOB is provided,
-the length must be divisible by 4, as a float takes up 4 bytes of space each.
-If JSON text is provided, each element must be an integer between -128 and 127 inclusive.
+Creates a signed 8-bit integer vector from a BLOB or JSON text. A BLOB must be
+non-empty and contains one int8 element per byte; its length does not need to
+be a multiple of 4. Each JSON element must be an integer from -128 to 127.
 
 The returned value is a BLOB with 1 byte per element, with a special [subtype](https://www.sqlite.org/c3ref/result_subtype.html)
 of `225`.
+
+When an application reads these bytes and binds them back as a BLOB, the SQLite
+subtype is lost. Use `vec_int8(?)` to restore it when inserting into an int8
+`vec0` column, for example `INSERT INTO items(embedding) VALUES (vec_int8(?))`.
+For scalar distance functions, wrap each int8 BLOB the same way.
 
 
 ```sql
@@ -69,6 +74,9 @@ select vec_int8(X'AABBCCDD');
 
 select vec_to_json(vec_int8(X'AABBCCDD'));
 -- '[-86,-69,-52,-35]'
+
+select vec_to_json(vec_int8(X'807F00'));
+-- '[-128,127,0]'
 
 select vec_int8('[999]');
 -- ❌ JSON parsing error: value out of range for int8
