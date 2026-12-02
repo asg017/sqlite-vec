@@ -422,6 +422,48 @@ def test_vec_distance_l2():
           [127, -128, 127, -128, 127, -128, 127, -128], dtype=np.int8)
 
 
+def test_vec_distance_l2_f32_extremes():
+    # https://github.com/asg017/sqlite-vec/issues/334
+    # float32 accumulation of squared differences overflowed to inf
+    # (or underflowed to 0.0); L2 must be computed in double precision.
+    vec_distance_l2 = lambda *args: db.execute(
+        "select vec_distance_l2(?, ?)", args
+    ).fetchone()[0]
+    vec_distance_l1 = lambda *args: db.execute(
+        "select vec_distance_l1(?, ?)", args
+    ).fetchone()[0]
+
+    f32 = np.float32
+
+    # overflow: (1e20)^2 overflows float32
+    x = vec_distance_l2(f32([1e20, 0.0]), f32([0.0, 0.0]))
+    assert np.isfinite(x)
+    assert isclose(x, npy_l2(np.array([1e20, 0.0]), np.zeros(2)), rel_tol=1e-6)
+
+    # underflow: (1e-25)^2 underflows float32
+    x = vec_distance_l2(f32([1e-25, 0.0]), f32([0.0, 0.0]))
+    assert x > 0.0 and np.isfinite(x)
+    assert isclose(x, npy_l2(np.array([1e-25, 0.0]), np.zeros(2)), rel_tol=1e-6)
+
+    # sanity: plain values unchanged
+    assert vec_distance_l2(f32([3.0, 0.0]), f32([0.0, 0.0])) == 3.0
+
+    # 16 dims exercises the AVX path (used when (qty % 16) == 0 on AVX builds)
+    v = np.zeros(16, dtype=np.float32)
+    v[0] = np.float32(1e20)
+    x = vec_distance_l2(v, np.zeros(16, dtype=np.float32))
+    assert np.isfinite(x)
+    assert isclose(x, npy_l2(np.array(v), np.zeros(16)), rel_tol=1e-6)
+
+    # L1 already accumulated in double precision; output must stay the same
+    assert isclose(
+        vec_distance_l1(f32([1e20, 0.0]), f32([0.0, 0.0])),
+        1e20,
+        rel_tol=1e-6,
+    )
+    assert vec_distance_l1(f32([1e-25, 0.0]), f32([0.0, 0.0])) > 0.0
+
+
 def test_vec_length():
     def test_f32():
         vec_length = lambda *args: db.execute("select vec_length(?)", args).fetchone()[
