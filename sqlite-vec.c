@@ -86,38 +86,58 @@ enum VectorElementType {
 #define PORTABLE_ALIGN32 __attribute__((aligned(32)))
 #define PORTABLE_ALIGN64 __attribute__((aligned(64)))
 
-static f32 l2_sqr_float_avx(const void *pVect1v, const void *pVect2v,
-                            const void *qty_ptr) {
+static double l2_sqr_float_avx(const void *pVect1v, const void *pVect2v,
+                               const void *qty_ptr) {
   f32 *pVect1 = (f32 *)pVect1v;
   f32 *pVect2 = (f32 *)pVect2v;
   size_t qty = *((size_t *)qty_ptr);
-  f32 PORTABLE_ALIGN32 TmpRes[8];
   size_t qty16 = qty >> 4;
 
   const f32 *pEnd1 = pVect1 + (qty16 << 4);
 
-  __m256 diff, v1, v2;
-  __m256 sum = _mm256_set1_ps(0);
+  // accumulate in f64: squaring f32 diffs can overflow/underflow f32
+  __m256d sum = _mm256_set1_pd(0);
 
   while (pVect1 < pEnd1) {
-    v1 = _mm256_loadu_ps(pVect1);
-    pVect1 += 8;
-    v2 = _mm256_loadu_ps(pVect2);
-    pVect2 += 8;
-    diff = _mm256_sub_ps(v1, v2);
-    sum = _mm256_add_ps(sum, _mm256_mul_ps(diff, diff));
+    // f32x4 -> f64x4 pad for overflow, then sum += diff * diff
+    __m256d diff = _mm256_sub_pd(_mm256_cvtps_pd(_mm_loadu_ps(pVect1)),
+                                 _mm256_cvtps_pd(_mm_loadu_ps(pVect2)));
+    pVect1 += 4;
+    pVect2 += 4;
+    sum = _mm256_add_pd(sum, _mm256_mul_pd(diff, diff));
 
-    v1 = _mm256_loadu_ps(pVect1);
-    pVect1 += 8;
-    v2 = _mm256_loadu_ps(pVect2);
-    pVect2 += 8;
-    diff = _mm256_sub_ps(v1, v2);
-    sum = _mm256_add_ps(sum, _mm256_mul_ps(diff, diff));
+    diff = _mm256_sub_pd(_mm256_cvtps_pd(_mm_loadu_ps(pVect1)),
+                         _mm256_cvtps_pd(_mm_loadu_ps(pVect2)));
+    pVect1 += 4;
+    pVect2 += 4;
+    sum = _mm256_add_pd(sum, _mm256_mul_pd(diff, diff));
+
+    diff = _mm256_sub_pd(_mm256_cvtps_pd(_mm_loadu_ps(pVect1)),
+                         _mm256_cvtps_pd(_mm_loadu_ps(pVect2)));
+    pVect1 += 4;
+    pVect2 += 4;
+    sum = _mm256_add_pd(sum, _mm256_mul_pd(diff, diff));
+
+    diff = _mm256_sub_pd(_mm256_cvtps_pd(_mm_loadu_ps(pVect1)),
+                         _mm256_cvtps_pd(_mm_loadu_ps(pVect2)));
+    pVect1 += 4;
+    pVect2 += 4;
+    sum = _mm256_add_pd(sum, _mm256_mul_pd(diff, diff));
   }
 
-  _mm256_store_ps(TmpRes, sum);
-  return sqrt(TmpRes[0] + TmpRes[1] + TmpRes[2] + TmpRes[3] + TmpRes[4] +
-              TmpRes[5] + TmpRes[6] + TmpRes[7]);
+  double PORTABLE_ALIGN32 TmpRes[4];
+  _mm256_store_pd(TmpRes, sum);
+  double res = TmpRes[0] + TmpRes[1] + TmpRes[2] + TmpRes[3];
+
+  const f32 *pEnd2 = pVect1 + (qty - (qty16 << 4));
+  while (pVect1 < pEnd2) {
+    double t = (double)*pVect1 - (double)*pVect2;
+    pVect1++;
+    pVect2++;
+    res += t * t;
+  }
+
+  return sqrt(res);
 }
 #endif
 
@@ -127,62 +147,40 @@ static f32 l2_sqr_float_avx(const void *pVect1v, const void *pVect2v,
 #define PORTABLE_ALIGN32 __attribute__((aligned(32)))
 
 // thx https://github.com/nmslib/hnswlib/pull/299/files
-static f32 l2_sqr_float_neon(const void *pVect1v, const void *pVect2v,
-                             const void *qty_ptr) {
+static double l2_sqr_float_neon(const void *pVect1v, const void *pVect2v,
+                                const void *qty_ptr) {
   f32 *pVect1 = (f32 *)pVect1v;
   f32 *pVect2 = (f32 *)pVect2v;
   size_t qty = *((size_t *)qty_ptr);
-  size_t qty16 = qty >> 4;
 
-  const f32 *pEnd1 = pVect1 + (qty16 << 4);
+  const f32 *pEnd1 = pVect1 + qty;
+  float64x2_t acc = vdupq_n_f64(0);
 
-  float32x4_t diff, v1, v2;
-  float32x4_t sum0 = vdupq_n_f32(0);
-  float32x4_t sum1 = vdupq_n_f32(0);
-  float32x4_t sum2 = vdupq_n_f32(0);
-  float32x4_t sum3 = vdupq_n_f32(0);
-
-  while (pVect1 < pEnd1) {
-    v1 = vld1q_f32(pVect1);
+  while (pVect1 < pEnd1 - 3) {
+    float32x4_t v1 = vld1q_f32(pVect1);
+    float32x4_t v2 = vld1q_f32(pVect2);
     pVect1 += 4;
-    v2 = vld1q_f32(pVect2);
     pVect2 += 4;
-    diff = vsubq_f32(v1, v2);
-    sum0 = vfmaq_f32(sum0, diff, diff);
 
-    v1 = vld1q_f32(pVect1);
-    pVect1 += 4;
-    v2 = vld1q_f32(pVect2);
-    pVect2 += 4;
-    diff = vsubq_f32(v1, v2);
-    sum1 = vfmaq_f32(sum1, diff, diff);
+    // f32x4 -> f64x2 pad for overflow
+    float64x2_t low_diff = vsubq_f64(vcvt_f64_f32(vget_low_f32(v1)),
+                                     vcvt_f64_f32(vget_low_f32(v2)));
+    float64x2_t high_diff =
+        vsubq_f64(vcvt_high_f64_f32(v1), vcvt_high_f64_f32(v2));
 
-    v1 = vld1q_f32(pVect1);
-    pVect1 += 4;
-    v2 = vld1q_f32(pVect2);
-    pVect2 += 4;
-    diff = vsubq_f32(v1, v2);
-    sum2 = vfmaq_f32(sum2, diff, diff);
-
-    v1 = vld1q_f32(pVect1);
-    pVect1 += 4;
-    v2 = vld1q_f32(pVect2);
-    pVect2 += 4;
-    diff = vsubq_f32(v1, v2);
-    sum3 = vfmaq_f32(sum3, diff, diff);
+    acc = vaddq_f64(acc, vaddq_f64(vmulq_f64(low_diff, low_diff),
+                                   vmulq_f64(high_diff, high_diff)));
   }
 
-  f32 sum_scalar =
-      vaddvq_f32(vaddq_f32(vaddq_f32(sum0, sum1), vaddq_f32(sum2, sum3)));
-  const f32 *pEnd2 = pVect1 + (qty - (qty16 << 4));
-  while (pVect1 < pEnd2) {
-    f32 diff = *pVect1 - *pVect2;
-    sum_scalar += diff * diff;
+  double sum = 0;
+  while (pVect1 < pEnd1) {
+    double t = (double)*pVect1 - (double)*pVect2;
     pVect1++;
     pVect2++;
+    sum += t * t;
   }
 
-  return sqrt(sum_scalar);
+  return sqrt(vaddvq_f64(acc) + sum);
 }
 
 static f32 cosine_float_neon(const void *pVect1v, const void *pVect2v,
@@ -379,15 +377,15 @@ static double l1_f32_neon(const void *pVect1v, const void *pVect2v,
 }
 #endif
 
-static f32 l2_sqr_float(const void *pVect1v, const void *pVect2v,
-                        const void *qty_ptr) {
+static double l2_sqr_float(const void *pVect1v, const void *pVect2v,
+                           const void *qty_ptr) {
   f32 *pVect1 = (f32 *)pVect1v;
   f32 *pVect2 = (f32 *)pVect2v;
   size_t qty = *((size_t *)qty_ptr);
 
-  f32 res = 0;
+  double res = 0;
   for (size_t i = 0; i < qty; i++) {
-    f32 t = *pVect1 - *pVect2;
+    double t = (double)*pVect1 - (double)*pVect2;
     pVect1++;
     pVect2++;
     res += t * t;
@@ -410,7 +408,8 @@ static f32 l2_sqr_int8(const void *pA, const void *pB, const void *pD) {
   return sqrt(res);
 }
 
-static f32 distance_l2_sqr_float(const void *a, const void *b, const void *d) {
+static double distance_l2_sqr_float(const void *a, const void *b,
+                                    const void *d) {
 #ifdef SQLITE_VEC_ENABLE_NEON
   if ((*(const size_t *)d) > 16) {
     return l2_sqr_float_neon(a, b, d);
@@ -827,7 +826,7 @@ static f32 distance_hamming(const void *a, const void *b, const void *d) {
 }
 
 #ifdef SQLITE_VEC_TEST
-f32 _test_distance_l2_sqr_float(const f32 *a, const f32 *b, size_t dims) {
+double _test_distance_l2_sqr_float(const f32 *a, const f32 *b, size_t dims) {
   return distance_l2_sqr_float(a, b, &dims);
 }
 f32 _test_distance_cosine_float(const f32 *a, const f32 *b, size_t dims) {
@@ -1486,7 +1485,7 @@ static void vec_distance_l2(sqlite3_context *context, int argc,
     goto finish;
   }
   case SQLITE_VEC_ELEMENT_TYPE_FLOAT32: {
-    f32 result = distance_l2_sqr_float(a, b, &dimensions);
+    double result = distance_l2_sqr_float(a, b, &dimensions);
     sqlite3_result_double(context, result);
     goto finish;
   }
@@ -2540,7 +2539,7 @@ enum Vec0DistanceMetrics {
  * distance function for the given element type and metric.
  * Shared utility used by ANN index implementations.
  */
-static f32 vec0_distance_full(
+static double vec0_distance_full(
     const void *a, const void *b, size_t dimensions,
     enum VectorElementType elementType,
     enum Vec0DistanceMetrics metric) {
@@ -2552,7 +2551,7 @@ static f32 vec0_distance_full(
         case VEC0_DISTANCE_METRIC_COSINE:
           return distance_cosine_float(a, b, &dimensions);
         case VEC0_DISTANCE_METRIC_L1:
-          return (f32)distance_l1_f32(a, b, &dimensions);
+          return distance_l1_f32(a, b, &dimensions);
       }
       break;
     case SQLITE_VEC_ELEMENT_TYPE_INT8:
@@ -7483,7 +7482,7 @@ int vec0Filter_knn_chunks_iter(vec0_vtab *p, sqlite3_stmt *stmtChunks,
         continue;
       };
 
-      f32 result;
+      double result;
       switch (vector_column->element_type) {
       case SQLITE_VEC_ELEMENT_TYPE_FLOAT32: {
         const f32 *base_i =
@@ -7752,7 +7751,7 @@ static int vec0Filter_knn_diskann(
       while (sqlite3_step(bufStmt) == SQLITE_ROW) {
         i64 bufRowid = sqlite3_column_int64(bufStmt, 0);
         const void *bufVec = sqlite3_column_blob(bufStmt, 1);
-        f32 dist = vec0_distance_full(
+        double dist = vec0_distance_full(
             queryVector, bufVec, dimensions, elementType,
             vector_column->distance_metric);
 

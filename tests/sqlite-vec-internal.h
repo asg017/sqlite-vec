@@ -195,7 +195,7 @@ int diskann_prune_select(
     int *outSelected, int *outCount);
 
 #ifdef SQLITE_VEC_TEST
-float _test_distance_l2_sqr_float(const float *a, const float *b, size_t dims);
+double _test_distance_l2_sqr_float(const float *a, const float *b, size_t dims);
 float _test_distance_cosine_float(const float *a, const float *b, size_t dims);
 float _test_distance_hamming(const unsigned char *a, const unsigned char *b, size_t dims);
 
