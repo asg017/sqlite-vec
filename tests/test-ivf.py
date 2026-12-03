@@ -350,6 +350,36 @@ def test_set_centroid_and_assign(db):
     assert ivf_assigned_count(db) == 20
 
 
+def test_assign_vectors_uses_nearest_centroid(db):
+    # each vector must land in the cell of its nearest centroid: with nprobe=1,
+    # a query next to centroid 1 finds its true neighbours only if they were
+    # assigned there
+    db.execute(
+        "CREATE VIRTUAL TABLE t USING vec0(v float[4] indexed by ivf(nlist=0, nprobe=1))"
+    )
+    for i in range(20):
+        db.execute(
+            "INSERT INTO t(rowid, v) VALUES (?, ?)", [i, _f32([i, 0, 0, 0])]
+        )
+    db.execute(
+        "INSERT INTO t(t, v) VALUES ('set-centroid:0', ?)", [_f32([5, 0, 0, 0])]
+    )
+    db.execute(
+        "INSERT INTO t(t, v) VALUES ('set-centroid:1', ?)", [_f32([15, 0, 0, 0])]
+    )
+    db.execute("INSERT INTO t(t) VALUES ('assign-vectors')")
+    rows = [
+        r[0]
+        for r in db.execute(
+            "SELECT rowid FROM t WHERE v MATCH ? AND k = 3 ORDER BY distance",
+            [_f32([18, 0, 0, 0])],
+        ).fetchall()
+    ]
+    # 17 and 19 are equidistant from 18, so only their set is fixed
+    assert rows[:1] == [18]
+    assert set(rows[1:]) == {17, 19}
+
+
 # ============================================================================
 # clear-centroids
 # ============================================================================
