@@ -1104,7 +1104,7 @@ static int ivf_cmd_assign_vectors(vec0_vtab *p, int col_idx) {
     for (int i = 0; i < cap && n > 0; i++) {
       if (!(val[i / 8] & (1 << (i % 8)))) continue;
       n--;
-      int cid = ivf_find_nearest_centroid(p, col_idx, &vecs[i * D], centroids, D, nlist);
+      int cid = ivf_find_nearest_centroid(p, col_idx, &vecs[i * D], centroids, vecSize, nlist);
 
       // Delete old rowid_map entry
       sqlite3_stmt *sd = NULL;
