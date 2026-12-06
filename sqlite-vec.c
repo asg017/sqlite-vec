@@ -6868,7 +6868,7 @@ int vec0_metadata_filter_text(vec0_vtab * p, sqlite3_value * value, const void *
         sPrefix = (char *) &view[4];
         int cmpPrefix = strncmp(sPrefix, sTarget, min(min(nPrefix, VEC0_METADATA_TEXT_VIEW_DATA_LENGTH), nTarget));
 
-        if(nPrefix < VEC0_METADATA_TEXT_VIEW_DATA_LENGTH) {
+        if(nPrefix <= VEC0_METADATA_TEXT_VIEW_DATA_LENGTH) {
           // if prefix match, check which is longer
           if(cmpPrefix == 0) {
             bitmap_set(b, i, nPrefix > nTarget);
@@ -6899,7 +6899,7 @@ int vec0_metadata_filter_text(vec0_vtab * p, sqlite3_value * value, const void *
         sPrefix = (char *) &view[4];
         int cmpPrefix = strncmp(sPrefix, sTarget, min(min(nPrefix, VEC0_METADATA_TEXT_VIEW_DATA_LENGTH), nTarget));
 
-        if(nPrefix < VEC0_METADATA_TEXT_VIEW_DATA_LENGTH) {
+        if(nPrefix <= VEC0_METADATA_TEXT_VIEW_DATA_LENGTH) {
           // if prefix match, check which is longer
           if(cmpPrefix == 0) {
             bitmap_set(b, i, nPrefix >= nTarget);
@@ -6930,7 +6930,7 @@ int vec0_metadata_filter_text(vec0_vtab * p, sqlite3_value * value, const void *
         sPrefix = (char *) &view[4];
         int cmpPrefix = strncmp(sPrefix, sTarget, min(min(nPrefix, VEC0_METADATA_TEXT_VIEW_DATA_LENGTH), nTarget));
 
-        if(nPrefix < VEC0_METADATA_TEXT_VIEW_DATA_LENGTH) {
+        if(nPrefix <= VEC0_METADATA_TEXT_VIEW_DATA_LENGTH) {
           // if prefix match, check which is longer
           if(cmpPrefix == 0) {
             bitmap_set(b, i, nPrefix <= nTarget);
@@ -6961,7 +6961,7 @@ int vec0_metadata_filter_text(vec0_vtab * p, sqlite3_value * value, const void *
         sPrefix = (char *) &view[4];
         int cmpPrefix = strncmp(sPrefix, sTarget, min(min(nPrefix, VEC0_METADATA_TEXT_VIEW_DATA_LENGTH), nTarget));
 
-        if(nPrefix < VEC0_METADATA_TEXT_VIEW_DATA_LENGTH) {
+        if(nPrefix <= VEC0_METADATA_TEXT_VIEW_DATA_LENGTH) {
           // if prefix match, check which is longer
           if(cmpPrefix == 0) {
             bitmap_set(b, i, nPrefix < nTarget);
