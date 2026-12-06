@@ -10169,6 +10169,18 @@ int vec0Update_Update(sqlite3_vtab *pVTab, int argc, sqlite3_value **argv) {
     }
   } else {
     rowid = sqlite3_value_int64(argv[0]);
+    // Changing the rowid is not supported. The new value arrives either in
+    // argv[1] (_rowid_/oid) or in the declared id column (rowid or an integer
+    // primary key), so reject the UPDATE if either one differs.
+    sqlite3_value *newId = argv[2 + VEC0_COLUMN_ID];
+    if (sqlite3_value_type(argv[1]) != SQLITE_INTEGER ||
+        sqlite3_value_int64(argv[1]) != rowid ||
+        sqlite3_value_type(newId) != SQLITE_INTEGER ||
+        sqlite3_value_int64(newId) != rowid) {
+      vtab_set_error(pVTab,
+                     "UPDATEs on vec0 primary key values are not allowed.");
+      return SQLITE_ERROR;
+    }
   }
 
   // 1) get chunk_id and chunk_offset from _rowids
