@@ -1716,12 +1716,14 @@ static void vec_quantize_int8(sqlite3_context *context, int argc,
     sqlite3_free(out);
     goto cleanup;
   }
-  f32 step = (1.0 - (-1.0)) / 255;
   for (size_t i = 0; i < dimensions; i++) {
-    double val = ((srcVector[i] - (-1.0)) / step) - 128;
+    /* Map [-1, 1] onto [-128, 127]. 255 / 2 = 127.5 is exact in double, so
+     * the endpoints land exactly on -128 and 127. Round to nearest instead of
+     * truncating toward zero, which biased results and mapped 1.0 to 126. */
+    double val = ((double)srcVector[i] + 1.0) * 127.5 - 128.0;
     if (!(val <= 127.0)) val = 127.0;   /* also clamps NaN */
     if (!(val >= -128.0)) val = -128.0;
-    out[i] = (i8)val;
+    out[i] = (i8)floor(val + 0.5);
   }
 
   sqlite3_result_blob(context, out, dimensions * sizeof(i8), sqlite3_free);

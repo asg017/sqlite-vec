@@ -623,12 +623,16 @@ def test_vec_to_json():
     assert vec_to_json(b"\x0f", input="vec_bit(?)") == "[1,1,1,1,0,0,0,0]"
 
 
-@pytest.mark.skip(reason="TODO")
 def test_vec_quantize_int8():
-    vec_quantize_int8 = lambda *args: db.execute(
-        "select vec_quantize_int8()", args
+    vec_quantize_int8 = lambda v: db.execute(
+        "select vec_to_json(vec_quantize_int8(vec_f32(?), 'unit'))", [v]
     ).fetchone()[0]
-    assert vec_quantize_int8() == 111
+    # endpoints of the unit range map onto the full int8 range
+    assert vec_quantize_int8("[-1.0, 1.0]") == "[-128,127]"
+    # values are rounded to the nearest step, not truncated toward zero
+    assert vec_quantize_int8("[0.0, 0.99, 0.2, 0.3, -0.2]") == "[0,126,25,38,-26]"
+    # out of range values are clamped
+    assert vec_quantize_int8("[-2.0, 2.0]") == "[-128,127]"
 
 
 def test_vec_quantize_binary():
@@ -1157,7 +1161,7 @@ def test_vec0_updates():
         {
             "rowid": 2,
             "aaa": _f32([-0.2, 0.2, 0.2, 0.2, 0.2, 0.2, -0.2, 0.2]),
-            "bbb": _int8([-26, 24, 24, 24, 24, 24, -26, 24]),
+            "bbb": _int8([-26, 25, 25, 25, 25, 25, -26, 25]),
             "ccc": bitmap("10111110"),
         },
         {
@@ -1165,14 +1169,14 @@ def test_vec0_updates():
             "aaa": _f32([0.3, 0.3, 0.3, 0.3, 0.3, 0.3, 0.3, 0.3]),
             "bbb": _int8(
                 [
-                    37,
-                    37,
-                    37,
-                    37,
-                    37,
-                    37,
-                    37,
-                    37,
+                    38,
+                    38,
+                    38,
+                    38,
+                    38,
+                    38,
+                    38,
+                    38,
                 ]
             ),
             "ccc": bitmap("11111111"),
@@ -1190,7 +1194,7 @@ def test_vec0_updates():
         {
             "rowid": 2,
             "aaa": _f32([-0.2, 0.2, 0.2, 0.2, 0.2, 0.2, -0.2, 0.2]),
-            "bbb": _int8([-26, 24, 24, 24, 24, 24, -26, 24]),
+            "bbb": _int8([-26, 25, 25, 25, 25, 25, -26, 25]),
             "ccc": bitmap("10111110"),
         },
         {
@@ -1198,14 +1202,14 @@ def test_vec0_updates():
             "aaa": _f32([0.3, 0.3, 0.3, 0.3, 0.3, 0.3, 0.3, 0.3]),
             "bbb": _int8(
                 [
-                    37,
-                    37,
-                    37,
-                    37,
-                    37,
-                    37,
-                    37,
-                    37,
+                    38,
+                    38,
+                    38,
+                    38,
+                    38,
+                    38,
+                    38,
+                    38,
                 ]
             ),
             "ccc": bitmap("11111111"),
