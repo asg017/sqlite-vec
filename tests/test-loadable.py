@@ -1254,29 +1254,33 @@ def test_vec0_updates():
             "b": _f32([0.2, 0.2]),
         }
     ]
-    # TODO: set UPDATEs on int8/bit columns
+    # https://github.com/asg017/sqlite-vec/issues/53
+    # UPDATEs on int8/bit columns, by rowid, by rowid list, and whole table
+    db.execute("UPDATE t3 SET ccc = vec_bit(?) WHERE rowid = 3", [bitmap("01010101")])
+    db.execute(
+        "UPDATE t3 SET bbb = vec_int8(?) WHERE rowid = 1",
+        ["[1, 2, 3, 4, 5, 6, 7, 8]"],
+    )
+    assert execute_all(db, "select rowid, bbb, ccc from t3") == [
+        {"rowid": 1, "bbb": _int8([1, 2, 3, 4, 5, 6, 7, 8]), "ccc": bitmap("00001111")},
+        {"rowid": 2, "bbb": _int8([-26, 24, 24, 24, 24, 24, -26, 24]), "ccc": bitmap("10111110")},
+        {"rowid": 3, "bbb": _int8([37, 37, 37, 37, 37, 37, 37, 37]), "ccc": bitmap("01010101")},
+    ]
+    db.execute(
+        "UPDATE t3 SET bbb = vec_int8('[-1, -1, -1, -1, 1, 1, 1, 1]') WHERE rowid IN (2, 3)"
+    )
+    db.execute("UPDATE t3 SET ccc = vec_bit(X'F0')")
+    assert execute_all(db, "select rowid, bbb, ccc from t3") == [
+        {"rowid": 1, "bbb": _int8([1, 2, 3, 4, 5, 6, 7, 8]), "ccc": bitmap("11110000")},
+        {"rowid": 2, "bbb": _int8([-1, -1, -1, -1, 1, 1, 1, 1]), "ccc": bitmap("11110000")},
+        {"rowid": 3, "bbb": _int8([-1, -1, -1, -1, 1, 1, 1, 1]), "ccc": bitmap("11110000")},
+    ]
 
-    # db.execute("UPDATE t3 SET ccc = vec_bit(?) WHERE rowid = 3", [bitmap('01010101')])
-    # assert execute_all(db, "select * from t3") == [
-    #     {
-    #         "rowid": 1,
-    #         "aaa": _f32([0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9, 0.9]),
-    #         "bbb": _int8([12, 12, 12, 12, -13, -13, -13, -13]),
-    #         "ccc": bitmap("00001111"),
-    #     },
-    #     {
-    #         "rowid": 2,
-    #         "aaa": _f32([-0.2, 0.2, 0.2, 0.2, 0.2, 0.2, -0.2, 0.2]),
-    #         "bbb": _int8([-26, 24,  24,  24,  24,  24,  -26,  24]),
-    #         "ccc": bitmap("10111110"),
-    #     },
-    #     {
-    #         "rowid": 3,
-    #         "aaa": _f32([0.3, 0.3, 0.3, 0.3, 0.3, 0.3, 0.3, 0.3]),
-    #         "bbb": _int8([37, 37, 37, 37, 37, 37, 37, 37, ]),
-    #         "ccc": bitmap("11111111"),
-    #     },
-    # ]
+    # size-mismatched untyped BLOBs are still rejected
+    with _raises(
+        'Updated vector for the "ccc" column is expected to be of type bit, but a float32 vector was provided.'
+    ):
+        db.execute("UPDATE t3 SET ccc = X'AABBCCDD' WHERE rowid = 1")
 
 
 def test_vec0_point():
