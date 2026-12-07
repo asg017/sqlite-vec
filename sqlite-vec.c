@@ -10026,8 +10026,28 @@ int vec0Update_UpdateVectorColumn(vec0_vtab *p, i64 chunk_id, i64 chunk_offset,
   void *vector;
   vector_cleanup cleanup = vector_cleanup_noop;
   // https://github.com/asg017/sqlite-vec/issues/53
-  rc = vector_from_value(valueVector, &vector, &dimensions, &elementType,
-                         &cleanup, &pzError);
+  // SQLite does not always pass value subtypes through to xUpdate (only
+  // one-pass UPDATEs keep them), so vec_int8()/vec_bit() results can arrive
+  // here as plain BLOBs. For int8/bit columns, accept an untyped BLOB whose
+  // size matches the column exactly as a vector of the column's type.
+  enum VectorElementType colType = p->vector_columns[i].element_type;
+  if (colType != SQLITE_VEC_ELEMENT_TYPE_FLOAT32 &&
+      sqlite3_value_subtype(valueVector) == 0 &&
+      sqlite3_value_type(valueVector) == SQLITE_BLOB &&
+      (size_t)sqlite3_value_bytes(valueVector) ==
+          vector_column_byte_size(p->vector_columns[i])) {
+    if (colType == SQLITE_VEC_ELEMENT_TYPE_INT8) {
+      rc = int8_vec_from_value(valueVector, (i8 **)&vector, &dimensions,
+                               &cleanup, &pzError);
+    } else {
+      rc = bitvec_from_value(valueVector, (u8 **)&vector, &dimensions,
+                             &cleanup, &pzError);
+    }
+    elementType = colType;
+  } else {
+    rc = vector_from_value(valueVector, &vector, &dimensions, &elementType,
+                           &cleanup, &pzError);
+  }
   if (rc != SQLITE_OK) {
     // IMP: V15203_32042
     vtab_set_error(
