@@ -651,3 +651,41 @@ def test_insert_or_replace_knn_uses_new_vector(db):
     assert rows[0][0] == 2
     assert rows[1][0] == 1
     assert rows[1][1] < 0.11  # should be close (L2 distance ≈ 0.1)
+
+
+def test_update_rowid_is_rejected(db):
+    """UPDATE ... SET rowid must error instead of silently keeping the old rowid."""
+    db.execute("create virtual table v using vec0(emb float[2])")
+    db.execute("insert into v(rowid, emb) values (1, ?)", [_f32([1.0, 0.0])])
+    db.execute("insert into v(rowid, emb) values (2, ?)", [_f32([0.0, 1.0])])
+
+    with pytest.raises(
+        sqlite3.OperationalError,
+        match="UPDATEs on vec0 primary key values are not allowed",
+    ):
+        db.execute("update v set rowid = 3 where rowid = 2")
+
+    assert [r[0] for r in db.execute("select rowid from v order by rowid")] == [1, 2]
+
+    # Updating other columns, or setting rowid to its current value, still works
+    db.execute("update v set emb = ? where rowid = 2", [_f32([0.5, 0.5])])
+    db.execute("update v set rowid = 2, emb = ? where rowid = 2", [_f32([0.0, 2.0])])
+    assert db.execute("select emb from v where rowid = 2").fetchone()[0] == _f32(
+        [0.0, 2.0]
+    )
+
+
+def test_update_integer_primary_key_is_rejected(db):
+    db.execute("create virtual table v using vec0(id integer primary key, emb float[2])")
+    db.execute("insert into v(id, emb) values (5, ?)", [_f32([1.0, 0.0])])
+
+    with pytest.raises(
+        sqlite3.OperationalError,
+        match="UPDATEs on vec0 primary key values are not allowed",
+    ):
+        db.execute("update v set id = 6 where id = 5")
+
+    db.execute("update v set emb = ? where id = 5", [_f32([0.0, 1.0])])
+    assert [tuple(r) for r in db.execute("select id, emb from v")] == [
+        (5, _f32([0.0, 1.0]))
+    ]
