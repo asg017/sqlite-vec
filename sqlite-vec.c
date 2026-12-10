@@ -10,6 +10,9 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _MSC_VER
+#include <intrin.h>
+#endif
 
 #ifdef SQLITE_VEC_DEBUG
 #include <stdio.h>
@@ -6508,96 +6511,155 @@ void bitmap_fill(u8 *bitmap, i32 n) {
  * @param k: Size of output array
  * @return int
  */
+#ifdef _MSC_VER
+static int vec_ctz32(unsigned int x) {
+  unsigned long idx;
+  _BitScanForward(&idx, x);
+  return (int)idx;
+}
+#else
+static int vec_ctz32(unsigned int x) {
+  return __builtin_ctz(x);
+}
+#endif
+
+static int min_idx_is_worse(const f32 *distances, i32 a, i32 b) {
+  f32 da = distances[a];
+  f32 db = distances[b];
+  int na = isnan(da);
+  int nb = isnan(db);
+  if (na != nb) {
+    return na; /* NaN is strictly worse than any non-NaN distance */
+  }
+  if (na) {
+    return a < b;
+  }
+  /* Smaller distance is better; on exact tie, larger index wins (matching original <= scan). */
+  return (da > db) || (da == db && a < b);
+}
+
 int min_idx(const f32 *distances, i32 n, u8 *candidates, i32 *out, i32 k,
             u8 *bTaken, i32 *k_used) {
   assert(k > 0);
   assert(k <= n);
-
-#ifdef SQLITE_VEC_EXPERIMENTAL_MIN_IDX
-  // Max-heap variant: O(n log k) single-pass.
-  // out[0..heap_size-1] stores indices; heap ordered by distances descending
-  // so out[0] is always the index of the LARGEST distance in the top-k.
   (void)bTaken;
+
+  /* Single-pass O(n log k) max-heap with exact tie-breaking parity and NaN-safe total ordering.
+     out[0] always holds the WORST (NaN, or largest distance / smallest tie index) item in top-k. */
   int heap_size = 0;
+  f32 worst_dist = 0.0f;
 
-  #define HEAP_SIFT_UP(pos) do {                          \
-    int _c = (pos);                                       \
-    while (_c > 0) {                                      \
-      int _p = (_c - 1) / 2;                              \
-      if (distances[out[_p]] < distances[out[_c]]) {      \
-        i32 _tmp = out[_p]; out[_p] = out[_c]; out[_c] = _tmp; \
-        _c = _p;                                          \
-      } else break;                                       \
-    }                                                     \
-  } while(0)
+#define HEAP_SIFT_UP(pos)                                                      \
+  do {                                                                         \
+    int _c = (pos);                                                            \
+    while (_c > 0) {                                                           \
+      int _p = (_c - 1) / 2;                                                   \
+      if (min_idx_is_worse(distances, out[_c], out[_p])) {                     \
+        i32 _tmp = out[_p];                                                    \
+        out[_p] = out[_c];                                                     \
+        out[_c] = _tmp;                                                        \
+        _c = _p;                                                               \
+      } else {                                                                 \
+        break;                                                                 \
+      }                                                                        \
+    }                                                                          \
+  } while (0)
 
-  #define HEAP_SIFT_DOWN(pos, sz) do {                    \
-    int _p = (pos);                                       \
-    for (;;) {                                            \
-      int _l = 2*_p + 1, _r = 2*_p + 2, _largest = _p;  \
-      if (_l < (sz) && distances[out[_l]] > distances[out[_largest]]) \
-        _largest = _l;                                    \
-      if (_r < (sz) && distances[out[_r]] > distances[out[_largest]]) \
-        _largest = _r;                                    \
-      if (_largest == _p) break;                          \
-      i32 _tmp = out[_p]; out[_p] = out[_largest]; out[_largest] = _tmp; \
-      _p = _largest;                                      \
-    }                                                     \
-  } while(0)
+#define HEAP_SIFT_DOWN(pos, sz)                                                \
+  do {                                                                         \
+    int _p = (pos);                                                            \
+    for (;;) {                                                                 \
+      int _l = 2 * _p + 1, _r = 2 * _p + 2, _worst = _p;                       \
+      if (_l < (sz) && min_idx_is_worse(distances, out[_l], out[_worst])) {    \
+        _worst = _l;                                                           \
+      }                                                                        \
+      if (_r < (sz) && min_idx_is_worse(distances, out[_r], out[_worst])) {    \
+        _worst = _r;                                                           \
+      }                                                                        \
+      if (_worst == _p) {                                                      \
+        break;                                                                 \
+      }                                                                        \
+      i32 _tmp = out[_p];                                                      \
+      out[_p] = out[_worst];                                                   \
+      out[_worst] = _tmp;                                                      \
+      _p = _worst;                                                             \
+    }                                                                          \
+  } while (0)
 
-  for (int i = 0; i < n; i++) {
-    if (!bitmap_get(candidates, i))
+  int full_bytes = n / CHAR_BIT;
+  for (int byte_i = 0; byte_i < full_bytes; byte_i++) {
+    u8 mask = candidates[byte_i];
+    if (!mask) {
       continue;
+    }
+    int base_i = byte_i * CHAR_BIT;
+    if (mask == 0xFF && heap_size == k) {
+      for (int bit = 0; bit < 8; bit++) {
+        int i = base_i + bit;
+        f32 d_i = distances[i];
+        if (!(d_i > worst_dist) && min_idx_is_worse(distances, out[0], i)) {
+          out[0] = i;
+          HEAP_SIFT_DOWN(0, heap_size);
+          worst_dist = distances[out[0]];
+        }
+      }
+      continue;
+    }
+    while (mask) {
+      int bit = vec_ctz32((unsigned int)mask);
+      mask &= (u8)(mask - 1);
+      int i = base_i + bit;
+      if (heap_size < k) {
+        out[heap_size] = i;
+        heap_size++;
+        HEAP_SIFT_UP(heap_size - 1);
+        if (heap_size == k) {
+          worst_dist = distances[out[0]];
+        }
+      } else {
+        f32 d_i = distances[i];
+        if (!(d_i > worst_dist) && min_idx_is_worse(distances, out[0], i)) {
+          out[0] = i;
+          HEAP_SIFT_DOWN(0, heap_size);
+          worst_dist = distances[out[0]];
+        }
+      }
+    }
+  }
+  for (int i = full_bytes * CHAR_BIT; i < n; i++) {
+    if (!bitmap_get(candidates, i)) {
+      continue;
+    }
     if (heap_size < k) {
       out[heap_size] = i;
       heap_size++;
       HEAP_SIFT_UP(heap_size - 1);
-    } else if (distances[i] < distances[out[0]]) {
-      out[0] = i;
-      HEAP_SIFT_DOWN(0, heap_size);
+      if (heap_size == k) {
+        worst_dist = distances[out[0]];
+      }
+    } else {
+      f32 d_i = distances[i];
+      if (!(d_i > worst_dist) && min_idx_is_worse(distances, out[0], i)) {
+        out[0] = i;
+        HEAP_SIFT_DOWN(0, heap_size);
+        worst_dist = distances[out[0]];
+      }
     }
   }
 
-  // Heapsort to produce ascending order.
+  /* Heapsort into ascending order (best first). */
   for (int i = heap_size - 1; i > 0; i--) {
-    i32 tmp = out[0]; out[0] = out[i]; out[i] = tmp;
+    i32 tmp = out[0];
+    out[0] = out[i];
+    out[i] = tmp;
     HEAP_SIFT_DOWN(0, i);
   }
 
-  #undef HEAP_SIFT_UP
-  #undef HEAP_SIFT_DOWN
+#undef HEAP_SIFT_UP
+#undef HEAP_SIFT_DOWN
 
   *k_used = heap_size;
   return SQLITE_OK;
-
-#else
-  // Original: O(n*k) repeated linear scan with bitmap.
-  bitmap_clear(bTaken, n);
-
-  for (int ik = 0; ik < k; ik++) {
-    int min_idx = 0;
-    while (min_idx < n &&
-           (bitmap_get(bTaken, min_idx) || !bitmap_get(candidates, min_idx))) {
-      min_idx++;
-    }
-    if (min_idx >= n) {
-      *k_used = ik;
-      return SQLITE_OK;
-    }
-
-    for (int i = 0; i < n; i++) {
-      if (distances[i] <= distances[min_idx] && !bitmap_get(bTaken, i) &&
-          (bitmap_get(candidates, i))) {
-        min_idx = i;
-      }
-    }
-
-    out[ik] = min_idx;
-    bitmap_set(bTaken, min_idx, 1);
-  }
-  *k_used = k;
-  return SQLITE_OK;
-#endif
 }
 
 int vec0_get_metadata_text_long_value(
