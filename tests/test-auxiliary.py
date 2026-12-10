@@ -323,3 +323,14 @@ def test_diskann_aux_drop_cleans_all(db):
     ).fetchall()]
     assert "t_auxiliary" not in tables
 
+
+def test_insert_bad_auxiliary_type_leaves_no_row(db):
+    db.execute(
+        "create virtual table v using vec0(vector float[1], n integer, +aux text)"
+    )
+    db.execute("begin")
+    with pytest.raises(sqlite3.IntegrityError, match="Auxiliary column type mismatch"):
+        db.execute("insert into v(rowid, vector, n, aux) values (1, '[1]', 1, 123)")
+    db.execute("commit")
+    assert [tuple(r) for r in db.execute("select rowid from v")] == []
+    assert [tuple(r) for r in db.execute("select rowid from v_rowids")] == []

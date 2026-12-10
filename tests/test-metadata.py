@@ -615,6 +615,44 @@ def test_errors(db, snapshot):
     assert exec(db, "select * from v") == snapshot()
 
 
+@pytest.mark.parametrize(
+    "column,bad_value",
+    [
+        ("b", 2),
+        ("n", "abc"),
+        ("f", "abc"),
+        ("t", 1),
+    ],
+)
+def test_insert_bad_metadata_type_leaves_no_row(db, column, bad_value):
+    # A rejected INSERT must not leave a partial row behind in the shadow
+    # tables, even inside an explicit transaction that is later committed.
+    db.execute(
+        "create virtual table v using vec0(vector float[1], b boolean, n integer, f float, t text, +aux text)"
+    )
+    db.execute("begin")
+    db.execute(
+        "insert into v(rowid, vector, b, n, f, t, aux) values (1, '[1]', 1, 1, 1.5, 'a', 'y')"
+    )
+    values = {"b": 1, "n": 1, "f": 1.5, "t": "a"}
+    values[column] = bad_value
+    with pytest.raises(sqlite3.OperationalError):
+        db.execute(
+            "insert into v(rowid, vector, b, n, f, t, aux) values (2, '[2]', :b, :n, :f, :t, 'y')",
+            values,
+        )
+    db.execute("commit")
+
+    assert [tuple(r) for r in db.execute("select rowid from v")] == [(1,)]
+    assert [tuple(r) for r in db.execute("select rowid from v_rowids")] == [(1,)]
+    assert [tuple(r) for r in db.execute("select rowid from v_auxiliary")] == [(1,)]
+    # rowid 2 is free to be inserted with valid values
+    db.execute(
+        "insert into v(rowid, vector, b, n, f, t, aux) values (2, '[2]', 0, 2, 2.5, 'b', 'y')"
+    )
+    assert [tuple(r) for r in db.execute("select rowid, n from v")] == [(1, 1), (2, 2)]
+
+
 def authorizer_deny_on(operation, x1, x2=None):
     def _auth(op, p1, p2, p3, p4):
         if op == operation and p1 == x1 and p2 == x2:
