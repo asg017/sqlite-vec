@@ -84,41 +84,224 @@ enum VectorElementType {
 #ifdef SQLITE_VEC_ENABLE_AVX
 #include <immintrin.h>
 #define PORTABLE_ALIGN32 __attribute__((aligned(32)))
-#define PORTABLE_ALIGN64 __attribute__((aligned(64)))
+
+#ifdef __FMA__
+#define VEC_AVX_FMADD_PS(a, b, acc) _mm256_fmadd_ps((a), (b), (acc))
+#else
+#define VEC_AVX_FMADD_PS(a, b, acc) _mm256_add_ps((acc), _mm256_mul_ps((a), (b)))
+#endif
+
+static f32 avx_hsum_ps(__m256 v) {
+  __m128 lo = _mm256_castps256_ps128(v);
+  __m128 hi = _mm256_extractf128_ps(v, 1);
+  __m128 sum = _mm_add_ps(lo, hi);
+  __m128 shuf = _mm_movehdup_ps(sum);
+  sum = _mm_add_ps(sum, shuf);
+  shuf = _mm_movehl_ps(shuf, sum);
+  return _mm_cvtss_f32(_mm_add_ss(sum, shuf));
+}
+
+#ifdef __AVX2__
+static i64 avx_hsum_epi32(__m256i v) {
+  i32 tmp[8];
+  _mm256_storeu_si256((__m256i *)tmp, v);
+  return (i64)tmp[0] + (i64)tmp[1] + (i64)tmp[2] + (i64)tmp[3] +
+         (i64)tmp[4] + (i64)tmp[5] + (i64)tmp[6] + (i64)tmp[7];
+}
+#endif
 
 static f32 l2_sqr_float_avx(const void *pVect1v, const void *pVect2v,
                             const void *qty_ptr) {
-  f32 *pVect1 = (f32 *)pVect1v;
-  f32 *pVect2 = (f32 *)pVect2v;
-  size_t qty = *((size_t *)qty_ptr);
-  f32 PORTABLE_ALIGN32 TmpRes[8];
-  size_t qty16 = qty >> 4;
+  const f32 *pVect1 = (const f32 *)pVect1v;
+  const f32 *pVect2 = (const f32 *)pVect2v;
+  size_t qty = *((const size_t *)qty_ptr);
+  const f32 *pEnd = pVect1 + qty;
 
-  const f32 *pEnd1 = pVect1 + (qty16 << 4);
+  __m256 sum0 = _mm256_setzero_ps();
+  __m256 sum1 = _mm256_setzero_ps();
+  __m256 sum2 = _mm256_setzero_ps();
+  __m256 sum3 = _mm256_setzero_ps();
 
-  __m256 diff, v1, v2;
-  __m256 sum = _mm256_set1_ps(0);
-
-  while (pVect1 < pEnd1) {
-    v1 = _mm256_loadu_ps(pVect1);
+  while ((size_t)(pEnd - pVect1) >= 32) {
+    __m256 d0 = _mm256_sub_ps(_mm256_loadu_ps(pVect1 + 0), _mm256_loadu_ps(pVect2 + 0));
+    __m256 d1 = _mm256_sub_ps(_mm256_loadu_ps(pVect1 + 8), _mm256_loadu_ps(pVect2 + 8));
+    __m256 d2 = _mm256_sub_ps(_mm256_loadu_ps(pVect1 + 16), _mm256_loadu_ps(pVect2 + 16));
+    __m256 d3 = _mm256_sub_ps(_mm256_loadu_ps(pVect1 + 24), _mm256_loadu_ps(pVect2 + 24));
+    sum0 = VEC_AVX_FMADD_PS(d0, d0, sum0);
+    sum1 = VEC_AVX_FMADD_PS(d1, d1, sum1);
+    sum2 = VEC_AVX_FMADD_PS(d2, d2, sum2);
+    sum3 = VEC_AVX_FMADD_PS(d3, d3, sum3);
+    pVect1 += 32;
+    pVect2 += 32;
+  }
+  while ((size_t)(pEnd - pVect1) >= 8) {
+    __m256 d0 = _mm256_sub_ps(_mm256_loadu_ps(pVect1), _mm256_loadu_ps(pVect2));
+    sum0 = VEC_AVX_FMADD_PS(d0, d0, sum0);
     pVect1 += 8;
-    v2 = _mm256_loadu_ps(pVect2);
     pVect2 += 8;
-    diff = _mm256_sub_ps(v1, v2);
-    sum = _mm256_add_ps(sum, _mm256_mul_ps(diff, diff));
-
-    v1 = _mm256_loadu_ps(pVect1);
-    pVect1 += 8;
-    v2 = _mm256_loadu_ps(pVect2);
-    pVect2 += 8;
-    diff = _mm256_sub_ps(v1, v2);
-    sum = _mm256_add_ps(sum, _mm256_mul_ps(diff, diff));
   }
 
-  _mm256_store_ps(TmpRes, sum);
-  return sqrt(TmpRes[0] + TmpRes[1] + TmpRes[2] + TmpRes[3] + TmpRes[4] +
-              TmpRes[5] + TmpRes[6] + TmpRes[7]);
+  f32 res = avx_hsum_ps(_mm256_add_ps(_mm256_add_ps(sum0, sum1),
+                                      _mm256_add_ps(sum2, sum3)));
+  while (pVect1 < pEnd) {
+    f32 diff = *pVect1++ - *pVect2++;
+    res += diff * diff;
+  }
+  return sqrtf(res);
 }
+
+static f32 cosine_float_avx(const void *pVect1v, const void *pVect2v,
+                            const void *qty_ptr) {
+  const f32 *pVect1 = (const f32 *)pVect1v;
+  const f32 *pVect2 = (const f32 *)pVect2v;
+  size_t qty = *((const size_t *)qty_ptr);
+  const f32 *pEnd = pVect1 + qty;
+
+  __m256 dot0 = _mm256_setzero_ps(), dot1 = _mm256_setzero_ps();
+  __m256 dot2 = _mm256_setzero_ps(), dot3 = _mm256_setzero_ps();
+  __m256 amag0 = _mm256_setzero_ps(), amag1 = _mm256_setzero_ps();
+  __m256 amag2 = _mm256_setzero_ps(), amag3 = _mm256_setzero_ps();
+  __m256 bmag0 = _mm256_setzero_ps(), bmag1 = _mm256_setzero_ps();
+  __m256 bmag2 = _mm256_setzero_ps(), bmag3 = _mm256_setzero_ps();
+
+  while ((size_t)(pEnd - pVect1) >= 32) {
+    __m256 a0 = _mm256_loadu_ps(pVect1 + 0), b0 = _mm256_loadu_ps(pVect2 + 0);
+    __m256 a1 = _mm256_loadu_ps(pVect1 + 8), b1 = _mm256_loadu_ps(pVect2 + 8);
+    __m256 a2 = _mm256_loadu_ps(pVect1 + 16), b2 = _mm256_loadu_ps(pVect2 + 16);
+    __m256 a3 = _mm256_loadu_ps(pVect1 + 24), b3 = _mm256_loadu_ps(pVect2 + 24);
+    dot0 = VEC_AVX_FMADD_PS(a0, b0, dot0);
+    amag0 = VEC_AVX_FMADD_PS(a0, a0, amag0);
+    bmag0 = VEC_AVX_FMADD_PS(b0, b0, bmag0);
+    dot1 = VEC_AVX_FMADD_PS(a1, b1, dot1);
+    amag1 = VEC_AVX_FMADD_PS(a1, a1, amag1);
+    bmag1 = VEC_AVX_FMADD_PS(b1, b1, bmag1);
+    dot2 = VEC_AVX_FMADD_PS(a2, b2, dot2);
+    amag2 = VEC_AVX_FMADD_PS(a2, a2, amag2);
+    bmag2 = VEC_AVX_FMADD_PS(b2, b2, bmag2);
+    dot3 = VEC_AVX_FMADD_PS(a3, b3, dot3);
+    amag3 = VEC_AVX_FMADD_PS(a3, a3, amag3);
+    bmag3 = VEC_AVX_FMADD_PS(b3, b3, bmag3);
+    pVect1 += 32;
+    pVect2 += 32;
+  }
+  while ((size_t)(pEnd - pVect1) >= 8) {
+    __m256 a0 = _mm256_loadu_ps(pVect1), b0 = _mm256_loadu_ps(pVect2);
+    dot0 = VEC_AVX_FMADD_PS(a0, b0, dot0);
+    amag0 = VEC_AVX_FMADD_PS(a0, a0, amag0);
+    bmag0 = VEC_AVX_FMADD_PS(b0, b0, bmag0);
+    pVect1 += 8;
+    pVect2 += 8;
+  }
+
+  f32 dot_s = avx_hsum_ps(_mm256_add_ps(_mm256_add_ps(dot0, dot1),
+                                        _mm256_add_ps(dot2, dot3)));
+  f32 amag_s = avx_hsum_ps(_mm256_add_ps(_mm256_add_ps(amag0, amag1),
+                                         _mm256_add_ps(amag2, amag3)));
+  f32 bmag_s = avx_hsum_ps(_mm256_add_ps(_mm256_add_ps(bmag0, bmag1),
+                                         _mm256_add_ps(bmag2, bmag3)));
+  while (pVect1 < pEnd) {
+    f32 a = *pVect1++;
+    f32 b = *pVect2++;
+    dot_s += a * b;
+    amag_s += a * a;
+    bmag_s += b * b;
+  }
+  return 1.0f - (dot_s / (sqrtf(amag_s) * sqrtf(bmag_s)));
+}
+
+#ifdef __AVX2__
+static f32 l2_sqr_int8_avx(const void *pA, const void *pB, const void *pD) {
+  const i8 *a = (const i8 *)pA;
+  const i8 *b = (const i8 *)pB;
+  size_t d = *((const size_t *)pD);
+  const i8 *aEnd = a + d;
+  i64 sum = 0;
+
+  while ((size_t)(aEnd - a) >= 16) {
+    size_t rem = (size_t)(aEnd - a);
+    const i8 *chunkEnd = a + (rem > 4096 ? 4096 : rem);
+    __m256i acc0 = _mm256_setzero_si256();
+    __m256i acc1 = _mm256_setzero_si256();
+    while ((size_t)(chunkEnd - a) >= 32) {
+      __m256i a0 = _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)(a + 0)));
+      __m256i b0 = _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)(b + 0)));
+      __m256i a1 = _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)(a + 16)));
+      __m256i b1 = _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)(b + 16)));
+      __m256i d0 = _mm256_sub_epi16(a0, b0);
+      __m256i d1 = _mm256_sub_epi16(a1, b1);
+      acc0 = _mm256_add_epi32(acc0, _mm256_madd_epi16(d0, d0));
+      acc1 = _mm256_add_epi32(acc1, _mm256_madd_epi16(d1, d1));
+      a += 32;
+      b += 32;
+    }
+    while ((size_t)(chunkEnd - a) >= 16) {
+      __m256i a0 = _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)a));
+      __m256i b0 = _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)b));
+      __m256i d0 = _mm256_sub_epi16(a0, b0);
+      acc0 = _mm256_add_epi32(acc0, _mm256_madd_epi16(d0, d0));
+      a += 16;
+      b += 16;
+    }
+    sum += avx_hsum_epi32(acc0) + avx_hsum_epi32(acc1);
+  }
+  while (a < aEnd) {
+    i32 diff = (i32)*a++ - (i32)*b++;
+    sum += (i64)(diff * diff);
+  }
+  return sqrtf((f32)sum);
+}
+
+static f32 cosine_int8_avx(const void *pA, const void *pB, const void *pD) {
+  const i8 *a = (const i8 *)pA;
+  const i8 *b = (const i8 *)pB;
+  size_t d = *((const size_t *)pD);
+  const i8 *aEnd = a + d;
+  i64 dot = 0;
+  i64 aMag = 0;
+  i64 bMag = 0;
+
+  while ((size_t)(aEnd - a) >= 16) {
+    size_t rem = (size_t)(aEnd - a);
+    const i8 *chunkEnd = a + (rem > 4096 ? 4096 : rem);
+    __m256i dot0 = _mm256_setzero_si256(), dot1 = _mm256_setzero_si256();
+    __m256i amag0 = _mm256_setzero_si256(), amag1 = _mm256_setzero_si256();
+    __m256i bmag0 = _mm256_setzero_si256(), bmag1 = _mm256_setzero_si256();
+    while ((size_t)(chunkEnd - a) >= 32) {
+      __m256i a0 = _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)(a + 0)));
+      __m256i b0 = _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)(b + 0)));
+      __m256i a1 = _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)(a + 16)));
+      __m256i b1 = _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)(b + 16)));
+      dot0 = _mm256_add_epi32(dot0, _mm256_madd_epi16(a0, b0));
+      amag0 = _mm256_add_epi32(amag0, _mm256_madd_epi16(a0, a0));
+      bmag0 = _mm256_add_epi32(bmag0, _mm256_madd_epi16(b0, b0));
+      dot1 = _mm256_add_epi32(dot1, _mm256_madd_epi16(a1, b1));
+      amag1 = _mm256_add_epi32(amag1, _mm256_madd_epi16(a1, a1));
+      bmag1 = _mm256_add_epi32(bmag1, _mm256_madd_epi16(b1, b1));
+      a += 32;
+      b += 32;
+    }
+    while ((size_t)(chunkEnd - a) >= 16) {
+      __m256i a0 = _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)a));
+      __m256i b0 = _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)b));
+      dot0 = _mm256_add_epi32(dot0, _mm256_madd_epi16(a0, b0));
+      amag0 = _mm256_add_epi32(amag0, _mm256_madd_epi16(a0, a0));
+      bmag0 = _mm256_add_epi32(bmag0, _mm256_madd_epi16(b0, b0));
+      a += 16;
+      b += 16;
+    }
+    dot += avx_hsum_epi32(dot0) + avx_hsum_epi32(dot1);
+    aMag += avx_hsum_epi32(amag0) + avx_hsum_epi32(amag1);
+    bMag += avx_hsum_epi32(bmag0) + avx_hsum_epi32(bmag1);
+  }
+  while (a < aEnd) {
+    i64 av = (i64)*a++, bv = (i64)*b++;
+    dot += av * bv;
+    aMag += av * av;
+    bMag += bv * bv;
+  }
+  return 1.0f - ((f32)dot / (sqrtf((f32)aMag) * sqrtf((f32)bMag)));
+}
+#endif /* __AVX2__ */
 #endif
 
 #ifdef SQLITE_VEC_ENABLE_NEON
@@ -417,7 +600,7 @@ static f32 distance_l2_sqr_float(const void *a, const void *b, const void *d) {
   }
 #endif
 #ifdef SQLITE_VEC_ENABLE_AVX
-  if (((*(const size_t *)d) % 16 == 0)) {
+  if ((*(const size_t *)d) >= 16) {
     return l2_sqr_float_avx(a, b, d);
   }
 #endif
@@ -428,6 +611,11 @@ static f32 distance_l2_sqr_int8(const void *a, const void *b, const void *d) {
 #ifdef SQLITE_VEC_ENABLE_NEON
   if ((*(const size_t *)d) > 7) {
     return l2_sqr_int8_neon(a, b, d);
+  }
+#endif
+#if defined(SQLITE_VEC_ENABLE_AVX) && defined(__AVX2__)
+  if ((*(const size_t *)d) >= 16) {
+    return l2_sqr_int8_avx(a, b, d);
   }
 #endif
   return l2_sqr_int8(a, b, d);
@@ -486,6 +674,11 @@ static f32 distance_cosine_float(const void *pVect1v, const void *pVect2v,
 #ifdef SQLITE_VEC_ENABLE_NEON
   if ((*(const size_t *)qty_ptr) > 16) {
     return cosine_float_neon(pVect1v, pVect2v, qty_ptr);
+  }
+#endif
+#ifdef SQLITE_VEC_ENABLE_AVX
+  if ((*(const size_t *)qty_ptr) >= 16) {
+    return cosine_float_avx(pVect1v, pVect2v, qty_ptr);
   }
 #endif
   f32 *pVect1 = (f32 *)pVect1v;
@@ -636,6 +829,11 @@ static f32 distance_cosine_int8(const void *a, const void *b, const void *d) {
 #ifdef SQLITE_VEC_ENABLE_NEON
   if ((*(const size_t *)d) > 15) {
     return cosine_int8_neon(a, b, d);
+  }
+#endif
+#if defined(SQLITE_VEC_ENABLE_AVX) && defined(__AVX2__)
+  if ((*(const size_t *)d) >= 16) {
+    return cosine_int8_avx(a, b, d);
   }
 #endif
   return cosine_int8(a, b, d);
