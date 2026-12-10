@@ -1,3 +1,5 @@
+import math
+import struct
 import sqlite3
 import pytest
 from helpers import exec
@@ -38,4 +40,43 @@ def test_command_column_name_conflict(db):
     # Different names should work fine
     db.execute("create virtual table t using vec0(embeddings float[4])")
 
+
+def test_int8_distance_odd_dimensions_and_extremes(db):
+    """Verify int8 L2 and cosine parity across odd/tail dims and INT8_MIN/MAX."""
+    dims = [1, 3, 7, 8, 15, 16, 17, 31, 32, 33, 47, 63, 64, 65, 127, 128, 129, 384]
+    for dim in dims:
+        ia = [-128 if (i % 3 == 0) else (127 if (i % 3 == 1) else ((i * 37) % 255) - 128) for i in range(dim)]
+        ib = [127 if (i % 3 == 0) else (-128 if (i % 3 == 1) else ((i * 53) % 255) - 128) for i in range(dim)]
+        iba = struct.pack(f"<{dim}b", *ia)
+        ibb = struct.pack(f"<{dim}b", *ib)
+
+        exp_l2 = math.sqrt(sum((x - y) ** 2 for x, y in zip(ia, ib)))
+        exp_cos = 1.0 - (
+            sum(x * y for x, y in zip(ia, ib))
+            / (math.sqrt(sum(x * x for x in ia)) * math.sqrt(sum(y * y for y in ib)))
+        )
+        got_l2 = db.execute(
+            "SELECT vec_distance_l2(vec_int8(?), vec_int8(?))", (iba, ibb)
+        ).fetchone()[0]
+        got_cos = db.execute(
+            "SELECT vec_distance_cosine(vec_int8(?), vec_int8(?))", (iba, ibb)
+        ).fetchone()[0]
+        assert abs(got_l2 - exp_l2) <= max(1e-3, 1e-5 * exp_l2)
+        assert abs(got_cos - exp_cos) <= 1e-4
+
+
+def test_int8_large_dimension_no_overflow(db):
+    """Verify 64-bit strip accumulation prevents 32-bit sum overflow on large int8 vectors."""
+    for dim in (70000, 270000, 530000):
+        a = bytes([0x80]) * dim  # -128
+        b = bytes([0x7F]) * dim  # +127 -> diff = 255, product = -16256
+        exp_l2 = math.sqrt(dim * 255 * 255)
+        got_l2 = db.execute(
+            "SELECT vec_distance_l2(vec_int8(?), vec_int8(?))", (a, b)
+        ).fetchone()[0]
+        got_cos = db.execute(
+            "SELECT vec_distance_cosine(vec_int8(?), vec_int8(?))", (a, b)
+        ).fetchone()[0]
+        assert abs(got_l2 - exp_l2) <= 0.01 * exp_l2
+        assert abs(got_cos - 2.0) <= 0.01
 

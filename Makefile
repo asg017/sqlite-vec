@@ -44,6 +44,9 @@ ifndef OMIT_SIMD
 	endif
 	ifeq ($(shell uname -s),Linux)
 	ifeq ($(findstring android,$(CC)),)
+	ifneq ($(filter aarch64%,$(shell $(CC) -dumpmachine 2>/dev/null)),)
+	CFLAGS += -DSQLITE_VEC_ENABLE_NEON
+	endif
 	ifneq ($(filter avx,$(shell grep -o 'avx[^ ]*' /proc/cpuinfo 2>/dev/null | head -1)),)
 	CFLAGS += -mavx -mavx2 -DSQLITE_VEC_ENABLE_AVX
 	endif

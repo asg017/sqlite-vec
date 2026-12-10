@@ -244,44 +244,81 @@ static f32 cosine_float_neon(const void *pVect1v, const void *pVect2v,
 
 static f32 l2_sqr_int8_neon(const void *pVect1v, const void *pVect2v,
                             const void *qty_ptr) {
-  i8 *pVect1 = (i8 *)pVect1v;
-  i8 *pVect2 = (i8 *)pVect2v;
-  size_t qty = *((size_t *)qty_ptr);
-
+  const i8 *pVect1 = (const i8 *)pVect1v;
+  const i8 *pVect2 = (const i8 *)pVect2v;
+  size_t qty = *((const size_t *)qty_ptr);
   const i8 *pEnd1 = pVect1 + qty;
-  i32 sum_scalar = 0;
+  u64 sum_scalar = 0;
 
-  while (pVect1 < pEnd1 - 7) {
-    // loading 8 at a time
-    int8x8_t v1 = vld1_s8(pVect1);
-    int8x8_t v2 = vld1_s8(pVect2);
+#ifdef __ARM_FEATURE_DOTPROD
+  while ((size_t)(pEnd1 - pVect1) >= 16) {
+    size_t rem = (size_t)(pEnd1 - pVect1);
+    const i8 *chunkEnd = pVect1 + (rem > 4096 ? 4096 : rem);
+    uint32x4_t acc0 = vdupq_n_u32(0);
+    uint32x4_t acc1 = vdupq_n_u32(0);
+    uint32x4_t acc2 = vdupq_n_u32(0);
+    uint32x4_t acc3 = vdupq_n_u32(0);
+
+    while ((size_t)(chunkEnd - pVect1) >= 64) {
+      uint8x16_t d0 = vreinterpretq_u8_s8(vabdq_s8(vld1q_s8(pVect1 + 0), vld1q_s8(pVect2 + 0)));
+      uint8x16_t d1 = vreinterpretq_u8_s8(vabdq_s8(vld1q_s8(pVect1 + 16), vld1q_s8(pVect2 + 16)));
+      uint8x16_t d2 = vreinterpretq_u8_s8(vabdq_s8(vld1q_s8(pVect1 + 32), vld1q_s8(pVect2 + 32)));
+      uint8x16_t d3 = vreinterpretq_u8_s8(vabdq_s8(vld1q_s8(pVect1 + 48), vld1q_s8(pVect2 + 48)));
+      acc0 = vdotq_u32(acc0, d0, d0);
+      acc1 = vdotq_u32(acc1, d1, d1);
+      acc2 = vdotq_u32(acc2, d2, d2);
+      acc3 = vdotq_u32(acc3, d3, d3);
+      pVect1 += 64;
+      pVect2 += 64;
+    }
+    while ((size_t)(chunkEnd - pVect1) >= 16) {
+      uint8x16_t d0 = vreinterpretq_u8_s8(vabdq_s8(vld1q_s8(pVect1), vld1q_s8(pVect2)));
+      acc0 = vdotq_u32(acc0, d0, d0);
+      pVect1 += 16;
+      pVect2 += 16;
+    }
+    sum_scalar += (u64)vaddlvq_u32(acc0) + (u64)vaddlvq_u32(acc1) +
+                  (u64)vaddlvq_u32(acc2) + (u64)vaddlvq_u32(acc3);
+  }
+#else
+  while ((size_t)(pEnd1 - pVect1) >= 16) {
+    size_t rem = (size_t)(pEnd1 - pVect1);
+    const i8 *chunkEnd = pVect1 + (rem > 4096 ? 4096 : rem);
+    uint32x4_t acc0 = vdupq_n_u32(0);
+    uint32x4_t acc1 = vdupq_n_u32(0);
+
+    while ((size_t)(chunkEnd - pVect1) >= 16) {
+      uint8x16_t diff = vreinterpretq_u8_s8(vabdq_s8(vld1q_s8(pVect1), vld1q_s8(pVect2)));
+      uint16x8_t diff_lo = vmovl_u8(vget_low_u8(diff));
+      uint16x8_t diff_hi = vmovl_u8(vget_high_u8(diff));
+      acc0 = vmlal_u16(acc0, vget_low_u16(diff_lo), vget_low_u16(diff_lo));
+      acc1 = vmlal_u16(acc1, vget_high_u16(diff_lo), vget_high_u16(diff_lo));
+      acc0 = vmlal_u16(acc0, vget_low_u16(diff_hi), vget_low_u16(diff_hi));
+      acc1 = vmlal_u16(acc1, vget_high_u16(diff_hi), vget_high_u16(diff_hi));
+      pVect1 += 16;
+      pVect2 += 16;
+    }
+    sum_scalar += (u64)vaddlvq_u32(acc0) + (u64)vaddlvq_u32(acc1);
+  }
+#endif
+
+  while ((size_t)(pEnd1 - pVect1) >= 8) {
+    uint8x8_t diff = vreinterpret_u8_s8(vabd_s8(vld1_s8(pVect1), vld1_s8(pVect2)));
+    uint16x8_t diff_u16 = vmovl_u8(diff);
+    uint32x4_t sq_lo = vmull_u16(vget_low_u16(diff_u16), vget_low_u16(diff_u16));
+    uint32x4_t sq_hi = vmull_u16(vget_high_u16(diff_u16), vget_high_u16(diff_u16));
+    sum_scalar += (u64)vaddlvq_u32(sq_lo) + (u64)vaddlvq_u32(sq_hi);
     pVect1 += 8;
     pVect2 += 8;
-
-    // widen i8 to i16 for subtraction
-    int16x8_t v1_wide = vmovl_s8(v1);
-    int16x8_t v2_wide = vmovl_s8(v2);
-    int16x8_t diff = vsubq_s16(v1_wide, v2_wide);
-
-    // widening multiply: i16*i16 -> i32 to avoid i16 overflow
-    // (diff can be up to 255, so diff*diff can be up to 65025 > INT16_MAX)
-    int32x4_t sq_lo = vmull_s16(vget_low_s16(diff), vget_low_s16(diff));
-    int32x4_t sq_hi = vmull_s16(vget_high_s16(diff), vget_high_s16(diff));
-    int32x4_t sum = vaddq_s32(sq_lo, sq_hi);
-
-    sum_scalar += vgetq_lane_s32(sum, 0) + vgetq_lane_s32(sum, 1) +
-                  vgetq_lane_s32(sum, 2) + vgetq_lane_s32(sum, 3);
   }
-
-  // handle leftovers
   while (pVect1 < pEnd1) {
-    i16 diff = (i16)*pVect1 - (i16)*pVect2;
-    sum_scalar += diff * diff;
+    i32 diff = (i32)*pVect1 - (i32)*pVect2;
+    sum_scalar += (u64)(diff * diff);
     pVect1++;
     pVect2++;
   }
 
-  return sqrtf(sum_scalar);
+  return sqrtf((f32)sum_scalar);
 }
 
 static i32 l1_int8_neon(const void *pVect1v, const void *pVect2v,
@@ -528,102 +565,128 @@ static f32 cosine_int8_neon(const void *pA, const void *pB, const void *pD) {
   const i8 *b = (const i8 *)pB;
   size_t d = *((const size_t *)pD);
   const i8 *aEnd = a + d;
+  i64 dot = 0;
+  i64 aMag = 0;
+  i64 bMag = 0;
 
-  int32x4_t dot_acc1 = vdupq_n_s32(0);
-  int32x4_t dot_acc2 = vdupq_n_s32(0);
-  int32x4_t aMag_acc1 = vdupq_n_s32(0);
-  int32x4_t aMag_acc2 = vdupq_n_s32(0);
-  int32x4_t bMag_acc1 = vdupq_n_s32(0);
-  int32x4_t bMag_acc2 = vdupq_n_s32(0);
+#ifdef __ARM_FEATURE_DOTPROD
+  while ((size_t)(aEnd - a) >= 16) {
+    size_t rem = (size_t)(aEnd - a);
+    const i8 *chunkEnd = a + (rem > 4096 ? 4096 : rem);
+    int32x4_t dot0 = vdupq_n_s32(0), dot1 = vdupq_n_s32(0);
+    int32x4_t dot2 = vdupq_n_s32(0), dot3 = vdupq_n_s32(0);
+    int32x4_t amag0 = vdupq_n_s32(0), amag1 = vdupq_n_s32(0);
+    int32x4_t amag2 = vdupq_n_s32(0), amag3 = vdupq_n_s32(0);
+    int32x4_t bmag0 = vdupq_n_s32(0), bmag1 = vdupq_n_s32(0);
+    int32x4_t bmag2 = vdupq_n_s32(0), bmag3 = vdupq_n_s32(0);
 
-  while (a < aEnd - 31) {
-    int8x16_t va1 = vld1q_s8(a);
-    int8x16_t vb1 = vld1q_s8(b);
-    int16x8_t a1_lo = vmovl_s8(vget_low_s8(va1));
-    int16x8_t a1_hi = vmovl_s8(vget_high_s8(va1));
-    int16x8_t b1_lo = vmovl_s8(vget_low_s8(vb1));
-    int16x8_t b1_hi = vmovl_s8(vget_high_s8(vb1));
-
-    dot_acc1 = vmlal_s16(dot_acc1, vget_low_s16(a1_lo), vget_low_s16(b1_lo));
-    dot_acc1 = vmlal_s16(dot_acc1, vget_high_s16(a1_lo), vget_high_s16(b1_lo));
-    dot_acc2 = vmlal_s16(dot_acc2, vget_low_s16(a1_hi), vget_low_s16(b1_hi));
-    dot_acc2 = vmlal_s16(dot_acc2, vget_high_s16(a1_hi), vget_high_s16(b1_hi));
-
-    aMag_acc1 = vmlal_s16(aMag_acc1, vget_low_s16(a1_lo), vget_low_s16(a1_lo));
-    aMag_acc1 = vmlal_s16(aMag_acc1, vget_high_s16(a1_lo), vget_high_s16(a1_lo));
-    aMag_acc2 = vmlal_s16(aMag_acc2, vget_low_s16(a1_hi), vget_low_s16(a1_hi));
-    aMag_acc2 = vmlal_s16(aMag_acc2, vget_high_s16(a1_hi), vget_high_s16(a1_hi));
-
-    bMag_acc1 = vmlal_s16(bMag_acc1, vget_low_s16(b1_lo), vget_low_s16(b1_lo));
-    bMag_acc1 = vmlal_s16(bMag_acc1, vget_high_s16(b1_lo), vget_high_s16(b1_lo));
-    bMag_acc2 = vmlal_s16(bMag_acc2, vget_low_s16(b1_hi), vget_low_s16(b1_hi));
-    bMag_acc2 = vmlal_s16(bMag_acc2, vget_high_s16(b1_hi), vget_high_s16(b1_hi));
-
-    int8x16_t va2 = vld1q_s8(a + 16);
-    int8x16_t vb2 = vld1q_s8(b + 16);
-    int16x8_t a2_lo = vmovl_s8(vget_low_s8(va2));
-    int16x8_t a2_hi = vmovl_s8(vget_high_s8(va2));
-    int16x8_t b2_lo = vmovl_s8(vget_low_s8(vb2));
-    int16x8_t b2_hi = vmovl_s8(vget_high_s8(vb2));
-
-    dot_acc1 = vmlal_s16(dot_acc1, vget_low_s16(a2_lo), vget_low_s16(b2_lo));
-    dot_acc1 = vmlal_s16(dot_acc1, vget_high_s16(a2_lo), vget_high_s16(b2_lo));
-    dot_acc2 = vmlal_s16(dot_acc2, vget_low_s16(a2_hi), vget_low_s16(b2_hi));
-    dot_acc2 = vmlal_s16(dot_acc2, vget_high_s16(a2_hi), vget_high_s16(b2_hi));
-
-    aMag_acc1 = vmlal_s16(aMag_acc1, vget_low_s16(a2_lo), vget_low_s16(a2_lo));
-    aMag_acc1 = vmlal_s16(aMag_acc1, vget_high_s16(a2_lo), vget_high_s16(a2_lo));
-    aMag_acc2 = vmlal_s16(aMag_acc2, vget_low_s16(a2_hi), vget_low_s16(a2_hi));
-    aMag_acc2 = vmlal_s16(aMag_acc2, vget_high_s16(a2_hi), vget_high_s16(a2_hi));
-
-    bMag_acc1 = vmlal_s16(bMag_acc1, vget_low_s16(b2_lo), vget_low_s16(b2_lo));
-    bMag_acc1 = vmlal_s16(bMag_acc1, vget_high_s16(b2_lo), vget_high_s16(b2_lo));
-    bMag_acc2 = vmlal_s16(bMag_acc2, vget_low_s16(b2_hi), vget_low_s16(b2_hi));
-    bMag_acc2 = vmlal_s16(bMag_acc2, vget_high_s16(b2_hi), vget_high_s16(b2_hi));
-
-    a += 32;
-    b += 32;
+    while ((size_t)(chunkEnd - a) >= 64) {
+      int8x16_t va0 = vld1q_s8(a + 0), vb0 = vld1q_s8(b + 0);
+      int8x16_t va1 = vld1q_s8(a + 16), vb1 = vld1q_s8(b + 16);
+      int8x16_t va2 = vld1q_s8(a + 32), vb2 = vld1q_s8(b + 32);
+      int8x16_t va3 = vld1q_s8(a + 48), vb3 = vld1q_s8(b + 48);
+      dot0 = vdotq_s32(dot0, va0, vb0);
+      amag0 = vdotq_s32(amag0, va0, va0);
+      bmag0 = vdotq_s32(bmag0, vb0, vb0);
+      dot1 = vdotq_s32(dot1, va1, vb1);
+      amag1 = vdotq_s32(amag1, va1, va1);
+      bmag1 = vdotq_s32(bmag1, vb1, vb1);
+      dot2 = vdotq_s32(dot2, va2, vb2);
+      amag2 = vdotq_s32(amag2, va2, va2);
+      bmag2 = vdotq_s32(bmag2, vb2, vb2);
+      dot3 = vdotq_s32(dot3, va3, vb3);
+      amag3 = vdotq_s32(amag3, va3, va3);
+      bmag3 = vdotq_s32(bmag3, vb3, vb3);
+      a += 64;
+      b += 64;
+    }
+    while ((size_t)(chunkEnd - a) >= 16) {
+      int8x16_t va0 = vld1q_s8(a), vb0 = vld1q_s8(b);
+      dot0 = vdotq_s32(dot0, va0, vb0);
+      amag0 = vdotq_s32(amag0, va0, va0);
+      bmag0 = vdotq_s32(bmag0, vb0, vb0);
+      a += 16;
+      b += 16;
+    }
+    dot += (i64)vaddlvq_s32(dot0) + (i64)vaddlvq_s32(dot1) +
+           (i64)vaddlvq_s32(dot2) + (i64)vaddlvq_s32(dot3);
+    aMag += (i64)vaddlvq_s32(amag0) + (i64)vaddlvq_s32(amag1) +
+            (i64)vaddlvq_s32(amag2) + (i64)vaddlvq_s32(amag3);
+    bMag += (i64)vaddlvq_s32(bmag0) + (i64)vaddlvq_s32(bmag1) +
+            (i64)vaddlvq_s32(bmag2) + (i64)vaddlvq_s32(bmag3);
   }
+#else
+  while ((size_t)(aEnd - a) >= 16) {
+    size_t rem = (size_t)(aEnd - a);
+    const i8 *chunkEnd = a + (rem > 4096 ? 4096 : rem);
+    int32x4_t dot_acc1 = vdupq_n_s32(0), dot_acc2 = vdupq_n_s32(0);
+    int32x4_t aMag_acc1 = vdupq_n_s32(0), aMag_acc2 = vdupq_n_s32(0);
+    int32x4_t bMag_acc1 = vdupq_n_s32(0), bMag_acc2 = vdupq_n_s32(0);
 
-  while (a < aEnd - 15) {
-    int8x16_t va = vld1q_s8(a);
-    int8x16_t vb = vld1q_s8(b);
-    int16x8_t a_lo = vmovl_s8(vget_low_s8(va));
-    int16x8_t a_hi = vmovl_s8(vget_high_s8(va));
-    int16x8_t b_lo = vmovl_s8(vget_low_s8(vb));
-    int16x8_t b_hi = vmovl_s8(vget_high_s8(vb));
+    while ((size_t)(chunkEnd - a) >= 32) {
+      int8x16_t va1 = vld1q_s8(a), vb1 = vld1q_s8(b);
+      int16x8_t a1_lo = vmovl_s8(vget_low_s8(va1)), a1_hi = vmovl_s8(vget_high_s8(va1));
+      int16x8_t b1_lo = vmovl_s8(vget_low_s8(vb1)), b1_hi = vmovl_s8(vget_high_s8(vb1));
+      dot_acc1 = vmlal_s16(dot_acc1, vget_low_s16(a1_lo), vget_low_s16(b1_lo));
+      dot_acc1 = vmlal_s16(dot_acc1, vget_high_s16(a1_lo), vget_high_s16(b1_lo));
+      dot_acc2 = vmlal_s16(dot_acc2, vget_low_s16(a1_hi), vget_low_s16(b1_hi));
+      dot_acc2 = vmlal_s16(dot_acc2, vget_high_s16(a1_hi), vget_high_s16(b1_hi));
+      aMag_acc1 = vmlal_s16(aMag_acc1, vget_low_s16(a1_lo), vget_low_s16(a1_lo));
+      aMag_acc1 = vmlal_s16(aMag_acc1, vget_high_s16(a1_lo), vget_high_s16(a1_lo));
+      aMag_acc2 = vmlal_s16(aMag_acc2, vget_low_s16(a1_hi), vget_low_s16(a1_hi));
+      aMag_acc2 = vmlal_s16(aMag_acc2, vget_high_s16(a1_hi), vget_high_s16(a1_hi));
+      bMag_acc1 = vmlal_s16(bMag_acc1, vget_low_s16(b1_lo), vget_low_s16(b1_lo));
+      bMag_acc1 = vmlal_s16(bMag_acc1, vget_high_s16(b1_lo), vget_high_s16(b1_lo));
+      bMag_acc2 = vmlal_s16(bMag_acc2, vget_low_s16(b1_hi), vget_low_s16(b1_hi));
+      bMag_acc2 = vmlal_s16(bMag_acc2, vget_high_s16(b1_hi), vget_high_s16(b1_hi));
 
-    dot_acc1 = vmlal_s16(dot_acc1, vget_low_s16(a_lo), vget_low_s16(b_lo));
-    dot_acc1 = vmlal_s16(dot_acc1, vget_high_s16(a_lo), vget_high_s16(b_lo));
-    dot_acc1 = vmlal_s16(dot_acc1, vget_low_s16(a_hi), vget_low_s16(b_hi));
-    dot_acc1 = vmlal_s16(dot_acc1, vget_high_s16(a_hi), vget_high_s16(b_hi));
-
-    aMag_acc1 = vmlal_s16(aMag_acc1, vget_low_s16(a_lo), vget_low_s16(a_lo));
-    aMag_acc1 = vmlal_s16(aMag_acc1, vget_high_s16(a_lo), vget_high_s16(a_lo));
-    aMag_acc1 = vmlal_s16(aMag_acc1, vget_low_s16(a_hi), vget_low_s16(a_hi));
-    aMag_acc1 = vmlal_s16(aMag_acc1, vget_high_s16(a_hi), vget_high_s16(a_hi));
-
-    bMag_acc1 = vmlal_s16(bMag_acc1, vget_low_s16(b_lo), vget_low_s16(b_lo));
-    bMag_acc1 = vmlal_s16(bMag_acc1, vget_high_s16(b_lo), vget_high_s16(b_lo));
-    bMag_acc1 = vmlal_s16(bMag_acc1, vget_low_s16(b_hi), vget_low_s16(b_hi));
-    bMag_acc1 = vmlal_s16(bMag_acc1, vget_high_s16(b_hi), vget_high_s16(b_hi));
-
-    a += 16;
-    b += 16;
+      int8x16_t va2 = vld1q_s8(a + 16), vb2 = vld1q_s8(b + 16);
+      int16x8_t a2_lo = vmovl_s8(vget_low_s8(va2)), a2_hi = vmovl_s8(vget_high_s8(va2));
+      int16x8_t b2_lo = vmovl_s8(vget_low_s8(vb2)), b2_hi = vmovl_s8(vget_high_s8(vb2));
+      dot_acc1 = vmlal_s16(dot_acc1, vget_low_s16(a2_lo), vget_low_s16(b2_lo));
+      dot_acc1 = vmlal_s16(dot_acc1, vget_high_s16(a2_lo), vget_high_s16(b2_lo));
+      dot_acc2 = vmlal_s16(dot_acc2, vget_low_s16(a2_hi), vget_low_s16(b2_hi));
+      dot_acc2 = vmlal_s16(dot_acc2, vget_high_s16(a2_hi), vget_high_s16(b2_hi));
+      aMag_acc1 = vmlal_s16(aMag_acc1, vget_low_s16(a2_lo), vget_low_s16(a2_lo));
+      aMag_acc1 = vmlal_s16(aMag_acc1, vget_high_s16(a2_lo), vget_high_s16(a2_lo));
+      aMag_acc2 = vmlal_s16(aMag_acc2, vget_low_s16(a2_hi), vget_low_s16(a2_hi));
+      aMag_acc2 = vmlal_s16(aMag_acc2, vget_high_s16(a2_hi), vget_high_s16(a2_hi));
+      bMag_acc1 = vmlal_s16(bMag_acc1, vget_low_s16(b2_lo), vget_low_s16(b2_lo));
+      bMag_acc1 = vmlal_s16(bMag_acc1, vget_high_s16(b2_lo), vget_high_s16(b2_lo));
+      bMag_acc2 = vmlal_s16(bMag_acc2, vget_low_s16(b2_hi), vget_low_s16(b2_hi));
+      bMag_acc2 = vmlal_s16(bMag_acc2, vget_high_s16(b2_hi), vget_high_s16(b2_hi));
+      a += 32;
+      b += 32;
+    }
+    while ((size_t)(chunkEnd - a) >= 16) {
+      int8x16_t va = vld1q_s8(a), vb = vld1q_s8(b);
+      int16x8_t a_lo = vmovl_s8(vget_low_s8(va)), a_hi = vmovl_s8(vget_high_s8(va));
+      int16x8_t b_lo = vmovl_s8(vget_low_s8(vb)), b_hi = vmovl_s8(vget_high_s8(vb));
+      dot_acc1 = vmlal_s16(dot_acc1, vget_low_s16(a_lo), vget_low_s16(b_lo));
+      dot_acc1 = vmlal_s16(dot_acc1, vget_high_s16(a_lo), vget_high_s16(b_lo));
+      dot_acc2 = vmlal_s16(dot_acc2, vget_low_s16(a_hi), vget_low_s16(b_hi));
+      dot_acc2 = vmlal_s16(dot_acc2, vget_high_s16(a_hi), vget_high_s16(b_hi));
+      aMag_acc1 = vmlal_s16(aMag_acc1, vget_low_s16(a_lo), vget_low_s16(a_lo));
+      aMag_acc1 = vmlal_s16(aMag_acc1, vget_high_s16(a_lo), vget_high_s16(a_lo));
+      aMag_acc2 = vmlal_s16(aMag_acc2, vget_low_s16(a_hi), vget_low_s16(a_hi));
+      aMag_acc2 = vmlal_s16(aMag_acc2, vget_high_s16(a_hi), vget_high_s16(a_hi));
+      bMag_acc1 = vmlal_s16(bMag_acc1, vget_low_s16(b_lo), vget_low_s16(b_lo));
+      bMag_acc1 = vmlal_s16(bMag_acc1, vget_high_s16(b_lo), vget_high_s16(b_lo));
+      bMag_acc2 = vmlal_s16(bMag_acc2, vget_low_s16(b_hi), vget_low_s16(b_hi));
+      bMag_acc2 = vmlal_s16(bMag_acc2, vget_high_s16(b_hi), vget_high_s16(b_hi));
+      a += 16;
+      b += 16;
+    }
+    dot += (i64)vaddlvq_s32(dot_acc1) + (i64)vaddlvq_s32(dot_acc2);
+    aMag += (i64)vaddlvq_s32(aMag_acc1) + (i64)vaddlvq_s32(aMag_acc2);
+    bMag += (i64)vaddlvq_s32(bMag_acc1) + (i64)vaddlvq_s32(bMag_acc2);
   }
-
-  int32x4_t dot_sum = vaddq_s32(dot_acc1, dot_acc2);
-  int32x4_t aMag_sum = vaddq_s32(aMag_acc1, aMag_acc2);
-  int32x4_t bMag_sum = vaddq_s32(bMag_acc1, bMag_acc2);
-
-  i32 dot = vaddvq_s32(dot_sum);
-  i32 aMag = vaddvq_s32(aMag_sum);
-  i32 bMag = vaddvq_s32(bMag_sum);
+#endif
 
   while (a < aEnd) {
-    dot += (i32)*a * (i32)*b;
-    aMag += (i32)*a * (i32)*a;
-    bMag += (i32)*b * (i32)*b;
+    dot += (i64)*a * (i64)*b;
+    aMag += (i64)*a * (i64)*a;
+    bMag += (i64)*b * (i64)*b;
     a++;
     b++;
   }
