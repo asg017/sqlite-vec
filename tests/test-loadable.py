@@ -279,7 +279,12 @@ def test_vec_distance_cosine():
     check([1.2, 0.1], [0.4, -0.4])
     check([-1.2, -0.1], [-0.4, 0.4])
     check([1, 2, 3], [-9, -8, -7], dtype=np.int8)
-    assert vec_distance_cosine("[1.1, 1.0]", "[1.2, 1.2]") == 0.001131898257881403
+    assert isclose(vec_distance_cosine("[1.1, 1.0]", "[1.2, 1.2]"), 0.0011318627512082458, abs_tol=1e-7)
+    # Issue #324: finite small/large f32 vectors must not underflow or overflow in f32 accumulation
+    assert isclose(vec_distance_cosine("[1, 0]", "[1e-25, 0]"), 0.0, abs_tol=1e-6)
+    assert isclose(vec_distance_cosine("[1, 0]", "[-1e-25, 0]"), 2.0, abs_tol=1e-6)
+    assert isclose(vec_distance_cosine("[1, 0]", "[1e-25, 1e-25]"), 1.0 - 1.0 / (2.0 ** 0.5), abs_tol=1e-6)
+    assert isclose(vec_distance_cosine("[1, 0]", "[1e20, 0]"), 0.0, abs_tol=1e-6)
 
 
 def test_vec_distance_hamming():
@@ -481,6 +486,11 @@ def test_vec_normalize():
         -0.3162277638912201,
         -0.6324555277824402,
     ]
+    # Issue #324: small and large finite f32 vectors must normalize accurately
+    small = list(struct.unpack_from("2f", vec_normalize(_f32([1e-25, 0.0]))))
+    assert isclose(small[0], 1.0, abs_tol=1e-6) and isclose(small[1], 0.0, abs_tol=1e-6)
+    large = list(struct.unpack_from("2f", vec_normalize(_f32([1e20, 0.0]))))
+    assert isclose(large[0], 1.0, abs_tol=1e-6) and isclose(large[1], 0.0, abs_tol=1e-6)
 
 
 def test_vec_slice():

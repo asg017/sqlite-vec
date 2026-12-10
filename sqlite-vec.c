@@ -481,28 +481,38 @@ static double distance_l1_f32(const void *a, const void *b, const void *d) {
   return l1_f32(a, b, d);
 }
 
+static f32 distance_cosine_float_scalar(const void *pVect1v, const void *pVect2v,
+                                        const void *qty_ptr) {
+  const f32 *pVect1 = (const f32 *)pVect1v;
+  const f32 *pVect2 = (const f32 *)pVect2v;
+  size_t qty = *((const size_t *)qty_ptr);
+
+  // Accumulate in f64 so squaring small (<3e-23) or large (>2e19) finite f32
+  // elements cannot underflow to 0 or overflow to Inf.
+  double dot = 0.0;
+  double aMag = 0.0;
+  double bMag = 0.0;
+  for (size_t i = 0; i < qty; i++) {
+    double a = (double)pVect1[i];
+    double b = (double)pVect2[i];
+    dot += a * b;
+    aMag += a * a;
+    bMag += b * b;
+  }
+  return (f32)(1.0 - (dot / (sqrt(aMag) * sqrt(bMag))));
+}
+
 static f32 distance_cosine_float(const void *pVect1v, const void *pVect2v,
                                  const void *qty_ptr) {
 #ifdef SQLITE_VEC_ENABLE_NEON
   if ((*(const size_t *)qty_ptr) > 16) {
-    return cosine_float_neon(pVect1v, pVect2v, qty_ptr);
+    f32 res = cosine_float_neon(pVect1v, pVect2v, qty_ptr);
+    if (isfinite(res)) {
+      return res;
+    }
   }
 #endif
-  f32 *pVect1 = (f32 *)pVect1v;
-  f32 *pVect2 = (f32 *)pVect2v;
-  size_t qty = *((size_t *)qty_ptr);
-
-  f32 dot = 0;
-  f32 aMag = 0;
-  f32 bMag = 0;
-  for (size_t i = 0; i < qty; i++) {
-    dot += *pVect1 * *pVect2;
-    aMag += *pVect1 * *pVect1;
-    bMag += *pVect2 * *pVect2;
-    pVect1++;
-    pVect2++;
-  }
-  return 1 - (dot / (sqrt(aMag) * sqrt(bMag)));
+  return distance_cosine_float_scalar(pVect1v, pVect2v, qty_ptr);
 }
 static f32 cosine_int8(const void *pA, const void *pB, const void *pD) {
   i8 *a = (i8 *)pA;
@@ -2047,13 +2057,14 @@ static void vec_normalize(sqlite3_context *context, int argc,
 
   f32 *v = (f32 *)vector;
 
-  f32 norm = 0;
+  double norm = 0.0;
   for (size_t i = 0; i < dimensions; i++) {
-    norm += v[i] * v[i];
+    double x = (double)v[i];
+    norm += x * x;
   }
   norm = sqrt(norm);
   for (size_t i = 0; i < dimensions; i++) {
-    out[i] = v[i] / norm;
+    out[i] = (f32)((double)v[i] / norm);
   }
 
   sqlite3_result_blob(context, out, dimensions * sizeof(f32), sqlite3_free);
