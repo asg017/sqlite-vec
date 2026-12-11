@@ -203,6 +203,9 @@ Subtracts every element in vector `a` with vector `b`, returning a new vector `c
 must be of the same type and same length. Only `float32` and `int8` vectors are supported.
 
 An error is raised if either `a` or `b` are invalid, or if they are not the same type or same length.
+An error is also raised if an `int8` difference is outside the range -128 to 127 or a
+`float32` difference is non-finite. Previously these cases returned wrapped `int8`
+values or non-finite `float32` values.
 
 See also [`vec_add()`](#vec_add).
 

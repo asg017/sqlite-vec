@@ -611,6 +611,53 @@ def test_vec_sub():
         vec_sub(_int8([2]), _f32([1]), a="vec_int8(?)")
 
 
+@pytest.mark.parametrize("position", [0, 1, 2])
+@pytest.mark.parametrize("left,right", [(-128, 1), (127, -1), (-2, 127)])
+@pytest.mark.parametrize("input_format", ["json", "blob"])
+def test_vec_sub_int8_overflow(position, left, right, input_format):
+    a, b = [0, 0, 0], [0, 0, 0]
+    a[position], b[position] = left, right
+    encode = json.dumps if input_format == "json" else _int8
+    with pytest.raises(sqlite3.OperationalError, match="vec_sub int8 overflow"):
+        db.execute(
+            "select vec_sub(vec_int8(?), vec_int8(?))", (encode(a), encode(b))
+        ).fetchone()
+    assert db.execute("select vec_to_json(vec_sub('[3]', '[1]'))").fetchone()[0] == (
+        "[2.000000]"
+    )
+
+
+@pytest.mark.parametrize("position", [0, 1, 2])
+@pytest.mark.parametrize("sign", [1, -1])
+@pytest.mark.parametrize("input_format", ["json", "blob"])
+def test_vec_sub_float32_overflow(position, sign, input_format):
+    a, b = [0, 0, 0], [0, 0, 0]
+    a[position], b[position] = sign * 3e38, -sign * 3e38
+    encode = json.dumps if input_format == "json" else _f32
+    with pytest.raises(sqlite3.OperationalError, match="vec_sub float32 overflow"):
+        db.execute("select vec_sub(?, ?)", (encode(a), encode(b))).fetchone()
+    assert db.execute("select vec_to_json(vec_sub('[3]', '[1]'))").fetchone()[0] == (
+        "[2.000000]"
+    )
+
+
+def test_vec_sub_boundaries_and_subtype():
+    row = db.execute(
+        "select vec_type(vec_sub(vec_int8(?), vec_int8(?))), "
+        "vec_to_json(vec_sub(vec_int8(?), vec_int8(?)))",
+        (_int8([-127, 126]), _int8([1, -1]), _int8([-127, 126]), _int8([1, -1])),
+    ).fetchone()
+    assert tuple(row) == ("int8", "[-128,127]")
+
+    max_float = float.fromhex("0x1.fffffep+127")
+    a = _f32([max_float, max_float, -max_float])
+    b = _f32([-(2**102), max_float, 2**102])
+    row = db.execute(
+        "select vec_type(vec_sub(?, ?)), vec_sub(?, ?)", (a, b, a, b)
+    ).fetchone()
+    assert row[0] == "float32"
+    assert row[1] == _f32([max_float, 0, -max_float])
+
 def test_vec_to_json():
     vec_to_json = lambda *args, input="?": db.execute(
         f"select vec_to_json({input})", args
