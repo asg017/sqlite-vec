@@ -294,6 +294,32 @@ def test_delete_by_metadata_with_long_text(db):
     assert db.execute("select count(*) from v").fetchone()[0] == 5
 
 
+def test_text_knn_range_12_byte_boundary(db):
+    """Text values of exactly 12 bytes are stored inline with no long-text
+    row, so range operators must not try to look one up."""
+    db.execute("create virtual table v using vec0(e float[1], t text)")
+    values = ["abcdefghijk", "abcdefghijkl", "abcdefghijklm"]  # 11, 12, 13 bytes
+    for i, t in enumerate(values, 1):
+        db.execute("insert into v(rowid, e, t) values (?, ?, ?)", [i, f"[{i}]", t])
+
+    def knn(where):
+        return sorted(
+            row[0]
+            for row in db.execute(
+                f"select rowid from v where e match '[0]' and k = 10 and {where}"
+            )
+        )
+
+    assert knn("t > 'a'") == [1, 2, 3]
+    assert knn("t > 'abcdefghijk'") == [2, 3]
+    assert knn("t >= 'abcdefghijkl'") == [2, 3]
+    assert knn("t < 'abcdefghijklm'") == [1, 2]
+    assert knn("t <= 'abcdefghijkl'") == [1, 2]
+    assert knn("t < 'abcdefghijkl'") == [1]
+    assert knn("t > 'abcdefghijkl'") == [3]
+    assert knn("t <= 'abcdefghijkk'") == [1]
+
+
 def test_knn(db, snapshot):
     db.execute(
         "create virtual table v using vec0(vector float[1], name text, chunk_size=8)"
