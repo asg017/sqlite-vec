@@ -110,7 +110,26 @@ $(TARGET_STATIC_H): sqlite-vec.h $(prefix)
 	cp $< $@
 
 
-$(OBJS_DIR)/sqlite3.o: vendor/sqlite3.c $(OBJS_DIR)
+# Bootstrap the pinned amalgamation only for the standalone CLI. The
+# loadable extension can still build against already-installed SQLite headers.
+CLI_SQLITE_HEADERS = vendor/sqlite3.h vendor/sqlite3ext.h
+CLI_SQLITE_FILES = vendor/sqlite3.c vendor/shell.c $(CLI_SQLITE_HEADERS)
+
+.PHONY: cli-sqlite-sources
+cli-sqlite-sources:
+	@set -- $(wildcard $(CLI_SQLITE_FILES)); \
+	case "$$#" in \
+	  0) tmp=$$(mktemp -d) || exit 1; \
+	     trap 'rm -rf "$$tmp"' 0; \
+	     (cd "$$tmp" && bash -e "$(CURDIR)/scripts/vendor.sh") && \
+	       mkdir -p vendor && mv "$$tmp"/vendor/* vendor/ ;; \
+	  4) ;; \
+	  *) echo "Incomplete SQLite amalgamation in vendor/. Run ./scripts/vendor.sh or supply all four SQLite source files." >&2; exit 1 ;; \
+	esac
+
+$(CLI_SQLITE_FILES): | cli-sqlite-sources
+
+$(OBJS_DIR)/sqlite3.o: vendor/sqlite3.c $(CLI_SQLITE_HEADERS) $(OBJS_DIR)
 	$(CC) -c -g3 -O3 -DSQLITE_EXTRA_INIT=core_init -DSQLITE_CORE -DSQLITE_ENABLE_STMT_SCANSTATUS -DSQLITE_ENABLE_BYTECODE_VTAB -DSQLITE_ENABLE_EXPLAIN_COMMENTS -I./vendor $< -o $@
 
 $(LIBS_DIR)/sqlite3.a: $(OBJS_DIR)/sqlite3.o $(LIBS_DIR)
@@ -119,7 +138,7 @@ $(LIBS_DIR)/sqlite3.a: $(OBJS_DIR)/sqlite3.o $(LIBS_DIR)
 $(BUILD_DIR)/shell-new.c: vendor/shell.c $(BUILD_DIR)
 	sed 's/\/\*extra-version-info\*\//EXTRA_TODO/g' $< > $@
 
-$(OBJS_DIR)/shell.o: $(BUILD_DIR)/shell-new.c $(OBJS_DIR)
+$(OBJS_DIR)/shell.o: $(BUILD_DIR)/shell-new.c $(CLI_SQLITE_HEADERS) $(OBJS_DIR)
 	$(CC) -c -g3 -O3 \
 		-I./vendor \
 		-DSQLITE_ENABLE_STMT_SCANSTATUS -DSQLITE_ENABLE_BYTECODE_VTAB -DSQLITE_ENABLE_EXPLAIN_COMMENTS \
@@ -129,7 +148,7 @@ $(OBJS_DIR)/shell.o: $(BUILD_DIR)/shell-new.c $(OBJS_DIR)
 $(LIBS_DIR)/shell.a: $(OBJS_DIR)/shell.o $(LIBS_DIR)
 	$(AR) rcs $@ $<
 
-$(OBJS_DIR)/sqlite-vec.o: sqlite-vec.c $(OBJS_DIR)
+$(OBJS_DIR)/sqlite-vec.o: sqlite-vec.c $(CLI_SQLITE_HEADERS) $(OBJS_DIR)
 	$(CC) -c -g3 -Ivendor/ -I./ $(CFLAGS) $< -o $@
 
 $(LIBS_DIR)/sqlite-vec.a: $(OBJS_DIR)/sqlite-vec.o $(LIBS_DIR)
