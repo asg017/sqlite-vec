@@ -239,6 +239,24 @@ def test_vec_f32():
 
     # vec_f32("[]")
 
+    assert vec_f32(" [ 1 , 2 ] \n") == _f32([1, 2])
+    for malformed in MALFORMED_JSON_VECTORS:
+        with pytest.raises(sqlite3.OperationalError, match="JSON"):
+            vec_f32(malformed)
+
+
+MALFORMED_JSON_VECTORS = [
+    "[1,2,",
+    "[1,2",
+    "[1,,2]",
+    "[,1]",
+    "[1 2]",
+    "[1,2,]",
+    "[1,2]]",
+    "[1,2]x",
+    "[1,2,3]garbage",
+]
+
 
 def test_vec_int8():
     vec_int8 = lambda *args: db.execute("select vec_int8(?)", args).fetchone()[0]
@@ -246,6 +264,10 @@ def test_vec_int8():
     assert vec_int8(b"\x00\x0f") == _int8([0, 15])
     assert vec_int8("[0]") == _int8([0])
     assert vec_int8("[1, 2, 3]") == _int8([1, 2, 3])
+    assert vec_int8(" [ 1 , 2 ] \n") == _int8([1, 2])
+    for malformed in MALFORMED_JSON_VECTORS:
+        with pytest.raises(sqlite3.OperationalError, match="JSON"):
+            vec_int8(malformed)
 
     if SUPPORTS_SUBTYPE:
         assert db.execute("select subtype(vec_int8(?))", [b"\x00"]).fetchone()[0] == 225

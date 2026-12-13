@@ -1037,9 +1037,10 @@ static int fvec_from_value(sqlite3_value *value, f32 **vector,
       return SQLITE_ERROR;
     }
     int offset = i + 1;
+    char *ptr;
 
     while (offset < source_len) {
-      char *ptr = (char *)&source[offset];
+      ptr = (char *)&source[offset];
       char *endptr;
 
       errno = 0;
@@ -1054,7 +1055,8 @@ static int fvec_from_value(sqlite3_value *value, f32 **vector,
       }
 
       if (endptr == ptr) {
-        if (*ptr != ']') {
+        // only an empty array may close without a preceding element
+        if (*ptr != ']' || x.length > 0) {
           sqlite3_free(x.z);
           *pzErr = sqlite3_mprintf("JSON parsing error");
           return SQLITE_ERROR;
@@ -1073,22 +1075,43 @@ static int fvec_from_value(sqlite3_value *value, f32 **vector,
       array_append(&x, (const void *)&res);
 
       offset += (endptr - ptr);
-      while (offset < source_len) {
-        if (vecJsonIsspace(source[offset])) {
-          offset++;
-          continue;
-        }
-        if (source[offset] == ',') {
-          offset++;
-          continue;
-        }
-        if (source[offset] == ']')
-          goto done;
-        break;
+      while (offset < source_len && vecJsonIsspace(source[offset])) {
+        offset++;
       }
+      if (offset < source_len && source[offset] == ']') {
+        ptr = (char *)&source[offset];
+        goto done;
+      }
+      if (offset >= source_len || source[offset] != ',') {
+        sqlite3_free(x.z);
+        *pzErr = sqlite3_mprintf(
+            "JSON array parsing error: expected ',' or ']' after element");
+        return SQLITE_ERROR;
+      }
+      offset++;
     }
 
+    // ran out of input without seeing the closing ']'
+    if (x.length > 0) {
+      sqlite3_free(x.z);
+      *pzErr = sqlite3_mprintf(
+          "JSON array parsing error: missing closing ']'");
+      return SQLITE_ERROR;
+    }
+    goto empty;
+
   done:
+    // ptr points at the closing ']', only whitespace may follow it
+    offset = (int)(ptr - source) + 1;
+    while (offset < source_len && vecJsonIsspace(source[offset])) {
+      offset++;
+    }
+    if (offset < source_len) {
+      sqlite3_free(x.z);
+      *pzErr = sqlite3_mprintf(
+          "JSON array parsing error: unexpected trailing characters after ']'");
+      return SQLITE_ERROR;
+    }
 
     if (x.length > 0) {
       *vector = (f32 *)x.z;
@@ -1096,6 +1119,7 @@ static int fvec_from_value(sqlite3_value *value, f32 **vector,
       *cleanup = sqlite3_free;
       return SQLITE_OK;
     }
+  empty:
     sqlite3_free(x.z);
     *pzErr = sqlite3_mprintf("zero-length vectors are not supported.");
     return SQLITE_ERROR;
@@ -1182,9 +1206,10 @@ static int int8_vec_from_value(sqlite3_value *value, i8 **vector,
       return SQLITE_ERROR;
     }
     int offset = i + 1;
+    char *ptr;
 
     while (offset < source_len) {
-      char *ptr = (char *)&source[offset];
+      ptr = (char *)&source[offset];
       char *endptr;
 
       errno = 0;
@@ -1197,7 +1222,8 @@ static int int8_vec_from_value(sqlite3_value *value, i8 **vector,
       }
 
       if (endptr == ptr) {
-        if (*ptr != ']') {
+        // only an empty array may close without a preceding element
+        if (*ptr != ']' || x.length > 0) {
           sqlite3_free(x.z);
           *pzErr = sqlite3_mprintf("JSON parsing error");
           return SQLITE_ERROR;
@@ -1216,22 +1242,43 @@ static int int8_vec_from_value(sqlite3_value *value, i8 **vector,
       array_append(&x, (const void *)&res);
 
       offset += (endptr - ptr);
-      while (offset < source_len) {
-        if (vecJsonIsspace(source[offset])) {
-          offset++;
-          continue;
-        }
-        if (source[offset] == ',') {
-          offset++;
-          continue;
-        }
-        if (source[offset] == ']')
-          goto done;
-        break;
+      while (offset < source_len && vecJsonIsspace(source[offset])) {
+        offset++;
       }
+      if (offset < source_len && source[offset] == ']') {
+        ptr = (char *)&source[offset];
+        goto done;
+      }
+      if (offset >= source_len || source[offset] != ',') {
+        sqlite3_free(x.z);
+        *pzErr = sqlite3_mprintf(
+            "JSON array parsing error: expected ',' or ']' after element");
+        return SQLITE_ERROR;
+      }
+      offset++;
     }
 
+    // ran out of input without seeing the closing ']'
+    if (x.length > 0) {
+      sqlite3_free(x.z);
+      *pzErr = sqlite3_mprintf(
+          "JSON array parsing error: missing closing ']'");
+      return SQLITE_ERROR;
+    }
+    goto empty;
+
   done:
+    // ptr points at the closing ']', only whitespace may follow it
+    offset = (int)(ptr - source) + 1;
+    while (offset < source_len && vecJsonIsspace(source[offset])) {
+      offset++;
+    }
+    if (offset < source_len) {
+      sqlite3_free(x.z);
+      *pzErr = sqlite3_mprintf(
+          "JSON array parsing error: unexpected trailing characters after ']'");
+      return SQLITE_ERROR;
+    }
 
     if (x.length > 0) {
       *vector = (i8 *)x.z;
@@ -1239,6 +1286,7 @@ static int int8_vec_from_value(sqlite3_value *value, i8 **vector,
       *cleanup = (vector_cleanup)sqlite3_free;
       return SQLITE_OK;
     }
+  empty:
     sqlite3_free(x.z);
     *pzErr = sqlite3_mprintf("zero-length vectors are not supported.");
     return SQLITE_ERROR;
