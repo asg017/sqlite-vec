@@ -22,6 +22,18 @@ The `./scripts/vendor.sh` command will download a recent version of  [SQLite's a
 Then `make loadable` will generate the `sqlite-vec.h` file and a dynamically loadable library at `dist/vec.$SUFFIX`. The suffix will be `.dylib` for MacOS, `.so` for Linux, and `.dll` for Windows.
 
 
+## Standalone SQLite CLI
+
+Run `make cli` to build `dist/sqlite3` with `vec0` compiled in. On a fresh
+checkout it downloads the pinned SQLite amalgamation (requires `curl` and
+`unzip`). For an offline build, put a matching set of `sqlite3.c`,
+`shell.c`, `sqlite3.h`, and `sqlite3ext.h` in `vendor/` first.
+
+```bash
+make cli
+dist/sqlite3 :memory: "SELECT vec_version();"
+```
+
 ## From the amalgamation build
 
 The "amalgamation" build of `sqlite-vec` is a `.zip` or `.tar.gz` archive with the pre-configured `sqlite-vec.c` and `sqlite-vec.h` source files. 

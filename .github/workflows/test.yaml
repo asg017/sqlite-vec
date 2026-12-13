@@ -236,7 +236,6 @@ jobs:
           unzip cosmocc-$COSMO_VERSION.zip -d $HOME/cosmo
         env:
           COSMO_VERSION: "3.5.4"
-      - run: ./scripts/vendor.sh
       - run: make cli CC=$HOME/cosmo/bin/cosmocc AR=$HOME/cosmo/bin/cosmoar OMIT_SIMD=1
       - uses: actions/upload-artifact@v4
         with:
