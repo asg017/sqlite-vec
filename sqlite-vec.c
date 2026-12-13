@@ -6750,6 +6750,18 @@ struct Vec0MetadataInTextEntry {
 };
 
 
+/**
+ * Compare two text values like SQLite's BINARY collation: compare the
+ * common prefix, and if it matches, the shorter value sorts first.
+ */
+static int vec0_metadata_text_cmp(const char *a, int nA, const char *b, int nB) {
+  int cmp = strncmp(a, b, min(nA, nB));
+  if (cmp != 0) {
+    return cmp;
+  }
+  return (nA > nB) - (nA < nB);
+}
+
 int vec0_metadata_filter_text(vec0_vtab * p, sqlite3_value * value, const void * buffer, int size, vec0_metadata_operator op, u8* b, int metadata_idx, int chunk_rowid, struct Array * aMetadataIn, int argv_idx) {
   int rc;
   sqlite3_stmt * stmt = NULL;
@@ -6888,7 +6900,7 @@ int vec0_metadata_filter_text(vec0_vtab * p, sqlite3_value * value, const void *
           rc = SQLITE_ERROR;
           goto done;
         }
-        bitmap_set(b, i, strncmp(sFull, sTarget, nFull) > 0);
+        bitmap_set(b, i, vec0_metadata_text_cmp(sFull, nFull, sTarget, nTarget) > 0);
       }
       break;
     }
@@ -6919,7 +6931,7 @@ int vec0_metadata_filter_text(vec0_vtab * p, sqlite3_value * value, const void *
           rc = SQLITE_ERROR;
           goto done;
         }
-        bitmap_set(b, i, strncmp(sFull, sTarget, nFull) >= 0);
+        bitmap_set(b, i, vec0_metadata_text_cmp(sFull, nFull, sTarget, nTarget) >= 0);
       }
       break;
     }
@@ -6950,7 +6962,7 @@ int vec0_metadata_filter_text(vec0_vtab * p, sqlite3_value * value, const void *
           rc = SQLITE_ERROR;
           goto done;
         }
-        bitmap_set(b, i, strncmp(sFull, sTarget, nFull) <= 0);
+        bitmap_set(b, i, vec0_metadata_text_cmp(sFull, nFull, sTarget, nTarget) <= 0);
       }
       break;
     }
@@ -6981,7 +6993,7 @@ int vec0_metadata_filter_text(vec0_vtab * p, sqlite3_value * value, const void *
           rc = SQLITE_ERROR;
           goto done;
         }
-        bitmap_set(b, i, strncmp(sFull, sTarget, nFull) < 0);
+        bitmap_set(b, i, vec0_metadata_text_cmp(sFull, nFull, sTarget, nTarget) < 0);
       }
       break;
     }

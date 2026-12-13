@@ -169,6 +169,39 @@ def test_long_text_knn(db, snapshot):
             ) == snapshot(name=f"{op_name}-{test}")
 
 
+def test_long_text_range_prefix(db):
+    """Range filters on long text values (over 12 bytes) must order a value
+    that is a strict prefix of another value first, like SQLite does."""
+    values = [
+        "2026-12-13T10:00",
+        "2026-12-13T10:00:00",
+        "2026-12-13T10:00:00.5",
+        "2026-12-13T11:00",
+    ]
+    db.execute("create virtual table v using vec0(e float[1], t text)")
+    db.execute("create table plain(id integer primary key, t text)")
+    for i, t in enumerate(values, 1):
+        db.execute("insert into v(rowid, e, t) values (?, '[1]', ?)", [i, t])
+        db.execute("insert into plain(id, t) values (?, ?)", [i, t])
+
+    for target in values:
+        for op in ("=", "!=", "<", "<=", ">", ">="):
+            expected = [
+                row[0]
+                for row in db.execute(
+                    f"select id from plain where t {op} ? order by id", [target]
+                )
+            ]
+            actual = sorted(
+                row[0]
+                for row in db.execute(
+                    f"select rowid from v where e match '[0]' and k = 10 and t {op} ?",
+                    [target],
+                )
+            )
+            assert actual == expected, (op, target)
+
+
 def test_types(db, snapshot):
     db.execute(
         "create virtual table v using vec0(vector float[1], b boolean, n int, f float, t text, chunk_size=8)"
