@@ -1990,7 +1990,16 @@ static void vec_to_json(sqlite3_context *context, int argc,
       if (isnan(value)) {
         sqlite3_str_appendall(str, "null");
       } else {
-        sqlite3_str_appendf(str, "%f", value);
+        // "%f" keeps only 6 digits after the decimal point, which loses
+        // small or high precision values. Keep "%f" when it parses back to
+        // the same float32, otherwise use 9 significant digits, which is
+        // always enough for a float32 to round-trip.
+        char buf[64];
+        sqlite3_snprintf(sizeof(buf), buf, "%f", (double)value);
+        if ((f32)strtod(buf, NULL) != value) {
+          sqlite3_snprintf(sizeof(buf), buf, "%.9g", (double)value);
+        }
+        sqlite3_str_appendall(str, buf);
       }
 
     } else if (elementType == SQLITE_VEC_ELEMENT_TYPE_INT8) {

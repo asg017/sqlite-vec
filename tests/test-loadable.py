@@ -617,6 +617,15 @@ def test_vec_to_json():
     ).fetchone()[0]
     assert vec_to_json("[1, 2, 3]") == "[1.000000,2.000000,3.000000]"
     assert vec_to_json(b"\x00\x00\x00\x00\x00\x00\x80\xbf") == "[0.000000,-1.000000]"
+
+    # float32 values that "%f" cannot represent must still round-trip
+    tricky = [1e-7, -3e-7, 0.1234567, 16777215.0, 1e-38, 3.4e38, 1.4e-45]
+    blob = struct.pack("%df" % len(tricky), *tricky)
+    as_json = vec_to_json(blob)
+    assert as_json.startswith("[1.00000001e-07,-3.00000011e-07,")
+    assert db.execute("select vec_f32(?)", [as_json]).fetchone()[0] == blob
+    blob = (np.random.default_rng(0).standard_normal(1024) / 32).astype(np.float32).tobytes()
+    assert db.execute("select vec_f32(vec_to_json(?))", [blob]).fetchone()[0] == blob
     assert vec_to_json(b"\x04", input="vec_int8(?)") == "[4]"
     assert vec_to_json(b"\x04\xff", input="vec_int8(?)") == "[4,-1]"
     assert vec_to_json(b"\xff", input="vec_bit(?)") == "[1,1,1,1,1,1,1,1]"
