@@ -8279,11 +8279,13 @@ static int vec0Rowid(sqlite3_vtab_cursor *cur, sqlite_int64 *pRowid) {
     return SQLITE_OK;
   }
   case VEC0_QUERY_PLAN_KNN: {
-    vtab_set_error(cur->pVtab,
-                   "Internal sqlite-vec error: expected point query plan in "
-                   "vec0Rowid, found %d",
-                   pCur->query_plan);
-    return SQLITE_ERROR;
+    // SQLite calls xRowid to collect the target rows of a DELETE or UPDATE,
+    // e.g. `DELETE FROM v WHERE embedding MATCH ? AND k = 10`.
+    if (!pCur->knn_data) {
+      return SQLITE_ERROR;
+    }
+    *pRowid = pCur->knn_data->rowids[pCur->knn_data->current_idx];
+    return SQLITE_OK;
   }
   }
   return SQLITE_ERROR;
@@ -8528,6 +8530,10 @@ static int vec0Column_knn(vec0_vtab *pVtab, vec0_cursor *pCur,
     return SQLITE_OK;
   }
   else if (vec0_column_idx_is_vector(pVtab, i)) {
+    if (sqlite3_vtab_nochange(context)) {
+      sqlite3_result_null(context);
+      return SQLITE_OK;
+    }
     void *out;
     int sz;
     int vector_idx = vec0_column_idx_to_vector_idx(pVtab, i);
