@@ -252,6 +252,16 @@ jobs:
           name: sqlite-vec-iossimulator-x86_64-extension
           path: dist/iossimulator-x86_64
       - run: make sqlite-vec.h
+      # sqlite-dist packages sqlite-vec.c as it is (sqlite-dist.toml's amalgamation
+      # target), but the development file #includes the sqlite-vec-*.c sources:
+      # package the single file `make amalgamation` builds, under the same name.
+      - run: |
+          make amalgamation
+          cp dist/sqlite-vec.c sqlite-vec.c
+          if grep -n '#include "sqlite-vec-' sqlite-vec.c; then
+            echo "sqlite-vec.c still includes split sources: the amalgamation would not compile" >&2
+            exit 1
+          fi
       - uses: asg017/setup-sqlite-dist@fadb0183a6ec70c3f1942de7d232b087ff2bacd1
       - run: sqlite-dist build --set-version $(cat VERSION)
       - run: |
