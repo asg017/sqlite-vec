@@ -4367,7 +4367,9 @@ int vec0_get_latest_chunk_rowid(vec0_vtab *p, i64 *chunk_rowid, sqlite3_value **
         if(i != 0) {
           sqlite3_str_appendall(s, " AND ");
         }
-        sqlite3_str_appendf(s, " partition%02d = ? ", i);
+        // IS rather than = so that NULL partition values match the
+        // existing chunk for that partition instead of never matching.
+        sqlite3_str_appendf(s, " partition%02d IS ? ", i);
       }
       zSql = sqlite3_str_finish(s);
     }else {
