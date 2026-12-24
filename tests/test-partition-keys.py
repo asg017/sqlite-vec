@@ -1,4 +1,7 @@
 import sqlite3
+import struct
+
+import pytest
 from helpers import exec, vec0_shadow_table_contents
 
 
@@ -82,3 +85,47 @@ class Row:
         return repr()
 
 
+
+def test_knn_partition_key_in_rejected(db):
+    db.execute(
+        "create virtual table v using vec0("
+        "id integer primary key, cat integer partition key, "
+        "vec float[4] distance_metric=L2)"
+    )
+    for rowid, cat, x in [
+        (1, 2, 1.0),
+        (2, 3, 2.0),
+        (4, 2, 4.0),
+        (5, 3, 5.0),
+        (7, 2, 7.0),
+        (8, 3, 8.0),
+    ]:
+        db.execute(
+            "insert into v(id, cat, vec) values (?, ?, ?)",
+            [rowid, cat, struct.pack("<4f", x, 0.0, 0.0, 0.0)],
+        )
+    query = struct.pack("<4f", 0.0, 0.0, 0.0, 0.0)
+
+    # Regression test for #393: this used to silently return m * k = 6
+    # unsorted rows (one top-3 stream per IN element).
+    with pytest.raises(
+        sqlite3.OperationalError,
+        match=r"IN \(\.\.\.\) is not yet supported on vec0 partition key",
+    ):
+        db.execute(
+            "select id, cat, distance from v "
+            "where vec match ? and k = 3 and cat in (2, 3)",
+            [query],
+        ).fetchall()
+
+    # A plain equality constraint on the partition key still works.
+    rows = db.execute(
+        "select id, cat, distance from v "
+        "where vec match ? and k = 3 and cat = 2",
+        [query],
+    ).fetchall()
+    assert [tuple(row) for row in rows] == [
+        (1, 2, 1.0),
+        (4, 2, 4.0),
+        (7, 2, 7.0),
+    ]

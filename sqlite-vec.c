@@ -6187,6 +6187,20 @@ static int vec0BestIndex(sqlite3_vtab *pVTab, sqlite3_index_info *pIdxInfo) {
 
       switch(op) {
         case SQLITE_INDEX_CONSTRAINT_EQ: {
+#if COMPILER_SUPPORTS_VTAB_IN
+          if (sqlite3_libversion_number() >= 3038000 &&
+              sqlite3_vtab_in(pIdxInfo, i, -1)) {
+            // An IN (...) constraint would otherwise be treated as a plain
+            // equality, so SQLite would drive one top-k scan per IN element
+            // and concatenate m unsorted top-k streams (m * k rows) instead
+            // of a single global top-k. Reject it until multi-partition IN
+            // merging is supported.
+            rc = SQLITE_ERROR;
+            vtab_set_error(pVTab, "IN (...) is not yet supported on vec0 "
+                                  "partition key columns in KNN queries.");
+            goto done;
+          }
+#endif
           value = VEC0_PARTITION_OPERATOR_EQ;
           break;
         }
