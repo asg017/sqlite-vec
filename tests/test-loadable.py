@@ -1458,6 +1458,9 @@ def test_vec0_best_index():
         with _raises("Only LIMIT or 'k =?' can be provided, not both"):
             db.execute("select * from t where aaa MATCH ? and k = 10 limit 20")
 
+        with _raises("OFFSET is not supported on vec0 KNN queries"):
+            db.execute("select * from t where aaa MATCH ? limit 3 offset 1")
+
         with _raises(
             "Only a single 'ORDER BY distance' clause is allowed on vec0 KNN queries"
         ):
@@ -1471,6 +1474,42 @@ def test_vec0_best_index():
         db.execute(
             "select * from t where aaa MATCH NULL and k = 10 order by distance desc"
         )
+
+
+def test_vec0_knn_offset():
+    if not SUPPORTS_VTAB_LIMIT:
+        pytest.skip("SQLite version does not support vtab LIMIT/OFFSET")
+
+    db = connect(EXT_PATH)
+    db.execute("create virtual table t using vec0(aaa float[1])")
+    for i in range(1, 5):
+        db.execute(
+            "insert into t(rowid, aaa) values (?, ?)",
+            [i, struct.pack("<f", float(i))],
+        )
+
+    with pytest.raises(
+        sqlite3.OperationalError, match="OFFSET is not supported on vec0 KNN queries"
+    ):
+        db.execute(
+            "select rowid from t where aaa MATCH ? limit 3 offset 1",
+            [struct.pack("<f", 0.0)],
+        ).fetchall()
+
+    # Non-KNN fullscan OFFSET and outer-subquery OFFSET remain supported
+    assert [
+        r[0]
+        for r in db.execute(
+            "select rowid from t order by rowid limit 2 offset 1"
+        ).fetchall()
+    ] == [2, 3]
+    assert [
+        r[0]
+        for r in db.execute(
+            "select rowid from (select rowid from t where aaa MATCH ? limit 4) limit 2 offset 1",
+            [struct.pack("<f", 0.0)],
+        ).fetchall()
+    ] == [2, 3]
 
 
 def authorizer_deny_on(operation, x1, x2=None):
