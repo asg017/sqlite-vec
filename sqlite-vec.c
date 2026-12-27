@@ -6026,6 +6026,7 @@ static int vec0BestIndex(sqlite3_vtab *pVTab, sqlite3_index_info *pIdxInfo) {
   int iMatchTerm = -1;
   int iMatchVectorTerm = -1;
   int iLimitTerm = -1;
+  int iOffsetTerm = -1;
   int iRowidTerm = -1;
   int iKTerm = -1;
   int iRowidInTerm = -1;
@@ -6049,6 +6050,9 @@ static int vec0BestIndex(sqlite3_vtab *pVTab, sqlite3_index_info *pIdxInfo) {
            pIdxInfo->aConstraint[i].usable, pIdxInfo->aConstraint[i].iColumn,
            pIdxInfo->aConstraint[i].op, vtabIn);
 #endif
+    if (pIdxInfo->aConstraint[i].op == SQLITE_INDEX_CONSTRAINT_OFFSET) {
+      iOffsetTerm = i;
+    }
     if (!pIdxInfo->aConstraint[i].usable)
       continue;
 
@@ -6104,6 +6108,11 @@ static int vec0BestIndex(sqlite3_vtab *pVTab, sqlite3_index_info *pIdxInfo) {
     }
     if (iLimitTerm >= 0 && iKTerm >= 0) {
       vtab_set_error(pVTab, "Only LIMIT or 'k =?' can be provided, not both");
+      rc = SQLITE_ERROR;
+      goto done;
+    }
+    if (iOffsetTerm >= 0) {
+      vtab_set_error(pVTab, "OFFSET is not supported on vec0 KNN queries");
       rc = SQLITE_ERROR;
       goto done;
     }
