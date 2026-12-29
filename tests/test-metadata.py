@@ -624,3 +624,67 @@ def authorizer_deny_on(operation, x1, x2=None):
     return _auth
 
 
+def test_long_text_metadata_write_failure_closes_blob_handle(tmp_path):
+    """Regression test for #396: failed long TEXT metadata write must not leak blobValue."""
+    db_path = tmp_path / "test_blob_leak.db"
+
+    def connect():
+        conn = sqlite3.connect(str(db_path), isolation_level=None)
+        conn.enable_load_extension(True)
+        conn.load_extension("dist/vec0")
+        conn.enable_load_extension(False)
+        return conn
+
+    conn = connect()
+    conn.execute("create table t(x)")
+    conn.execute("create virtual table v using vec0(e float[2], s text)")
+    conn.execute("insert into v(rowid, e, s) values (1, '[0, 0]', 'short')")
+
+    pages = conn.execute("pragma page_count").fetchone()[0]
+    conn.execute(f"pragma max_page_count = {pages}")
+    with pytest.raises(sqlite3.OperationalError):
+        conn.execute(
+            "insert into v(rowid, e, s) values (2, '[0, 0]', ?)", ("x" * 100000,)
+        )
+
+    conn.execute("pragma max_page_count = 100000")
+    conn.execute("insert into t values (1)")
+    assert conn.execute("select count(*) from t").fetchone()[0] == 1
+    conn.close()
+
+    conn2 = connect()
+    assert conn2.execute("select count(*) from t").fetchone()[0] == 1
+    conn2.close()
+
+
+def test_long_text_metadata_blob_write_error_not_overwritten(tmp_path):
+    """Regression test for #398 review: sqlite3_blob_write error must not be overwritten before shadow-table write."""
+    db_path = tmp_path / "test_blob_write_error.db"
+
+    def connect():
+        conn = sqlite3.connect(str(db_path), isolation_level=None)
+        conn.enable_load_extension(True)
+        conn.load_extension("dist/vec0")
+        conn.enable_load_extension(False)
+        return conn
+
+    conn = connect()
+    conn.execute("create table t(x)")
+    conn.execute("create virtual table v using vec0(e float[2], s text)")
+    conn.execute("insert into v(rowid, e, s) values (1, '[0, 0]', 'a')")
+    conn.execute("update v_metadatachunks00 set data = substr(data, 1, 20)")
+
+    with pytest.raises(sqlite3.OperationalError):
+        conn.execute(
+            "insert into v(rowid, e, s) values (2, '[0, 0]', 'longer than 12 bytes')"
+        )
+
+    assert conn.execute("select count(*) from v_metadatatext00").fetchone()[0] == 0
+
+    conn.execute("insert into t values (1)")
+    assert conn.execute("select count(*) from t").fetchone()[0] == 1
+    conn.close()
+
+    conn2 = connect()
+    assert conn2.execute("select count(*) from t").fetchone()[0] == 1
+    conn2.close()
