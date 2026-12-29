@@ -6412,6 +6412,31 @@ static int vec0BestIndex(sqlite3_vtab *pVTab, sqlite3_index_info *pIdxInfo) {
 // forward delcaration bc vec0Filter uses it
 static int vec0Next(sqlite3_vtab_cursor *cur);
 
+// Total ordering on f32 distances placing NaN strictly after all non-NaN values
+// (including +/-Inf), so NaN distances (e.g. cosine distance of a zero vector)
+// do not break min_idx() or merge_sorted_lists().
+static inline int distance_leq(f32 a, f32 b) {
+  if (isnan(b)) {
+    return 1;
+  }
+  if (isnan(a)) {
+    return 0;
+  }
+  return a <= b;
+}
+
+#ifdef SQLITE_VEC_EXPERIMENTAL_MIN_IDX
+static inline int distance_lt(f32 a, f32 b) {
+  if (isnan(a)) {
+    return 0;
+  }
+  if (isnan(b)) {
+    return 1;
+  }
+  return a < b;
+}
+#endif
+
 void merge_sorted_lists(f32 *a, i64 *a_rowids, i64 a_length, f32 *b,
                         i64 *b_rowids, i32 *b_top_idxs, i64 b_length, f32 *out,
                         i64 *out_rowids, i64 out_length, i64 *out_used) {
@@ -6432,7 +6457,7 @@ void merge_sorted_lists(f32 *a, i64 *a_rowids, i64 a_length, f32 *b,
       out_rowids[i] = a_rowids[ptrA];
       ptrA++;
     } else {
-      if (a[ptrA] <= b[b_top_idxs[ptrB]]) {
+      if (distance_leq(a[ptrA], b[b_top_idxs[ptrB]])) {
         out[i] = a[ptrA];
         out_rowids[i] = a_rowids[ptrA];
         ptrA++;
@@ -6524,7 +6549,7 @@ int min_idx(const f32 *distances, i32 n, u8 *candidates, i32 *out, i32 k,
     int _c = (pos);                                       \
     while (_c > 0) {                                      \
       int _p = (_c - 1) / 2;                              \
-      if (distances[out[_p]] < distances[out[_c]]) {      \
+      if (distance_lt(distances[out[_p]], distances[out[_c]])) { \
         i32 _tmp = out[_p]; out[_p] = out[_c]; out[_c] = _tmp; \
         _c = _p;                                          \
       } else break;                                       \
@@ -6535,9 +6560,9 @@ int min_idx(const f32 *distances, i32 n, u8 *candidates, i32 *out, i32 k,
     int _p = (pos);                                       \
     for (;;) {                                            \
       int _l = 2*_p + 1, _r = 2*_p + 2, _largest = _p;  \
-      if (_l < (sz) && distances[out[_l]] > distances[out[_largest]]) \
+      if (_l < (sz) && distance_lt(distances[out[_largest]], distances[out[_l]])) \
         _largest = _l;                                    \
-      if (_r < (sz) && distances[out[_r]] > distances[out[_largest]]) \
+      if (_r < (sz) && distance_lt(distances[out[_largest]], distances[out[_r]])) \
         _largest = _r;                                    \
       if (_largest == _p) break;                          \
       i32 _tmp = out[_p]; out[_p] = out[_largest]; out[_largest] = _tmp; \
@@ -6552,7 +6577,7 @@ int min_idx(const f32 *distances, i32 n, u8 *candidates, i32 *out, i32 k,
       out[heap_size] = i;
       heap_size++;
       HEAP_SIFT_UP(heap_size - 1);
-    } else if (distances[i] < distances[out[0]]) {
+    } else if (distance_lt(distances[i], distances[out[0]])) {
       out[0] = i;
       HEAP_SIFT_DOWN(0, heap_size);
     }
@@ -6586,8 +6611,8 @@ int min_idx(const f32 *distances, i32 n, u8 *candidates, i32 *out, i32 k,
     }
 
     for (int i = 0; i < n; i++) {
-      if (distances[i] <= distances[min_idx] && !bitmap_get(bTaken, i) &&
-          (bitmap_get(candidates, i))) {
+      if (!bitmap_get(bTaken, i) && bitmap_get(candidates, i) &&
+          distance_leq(distances[i], distances[min_idx])) {
         min_idx = i;
       }
     }

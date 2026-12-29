@@ -2192,6 +2192,78 @@ def test_vec0_vacuum():
     db.execute("vacuum")
 
 
+def test_vec0_cosine_zero_vector_nan_ordering():
+    db = connect(EXT_PATH)
+
+    # Partitioned vec0: zero vector produces NaN cosine distance and must sort
+    # strictly after all finite distances across both min_idx() and merge_sorted_lists().
+    db.execute(
+        """
+        create virtual table v_part using vec0(
+            id integer primary key,
+            cat integer partition key,
+            vec float[4] distance_metric=cosine
+        )
+        """
+    )
+    rows = [
+        (1, 1, [1.0, 0.0, 0.0, 0.0]),
+        (2, 1, [0.0, 0.0, 0.0, 0.0]),
+        (3, None, [0.9, 0.1, 0.0, 0.0]),
+        (4, 2, [0.8, 0.2, 0.0, 0.0]),
+        (5, 2, [0.7, 0.3, 0.0, 0.0]),
+        (6, 1, [0.95, 0.05, 0.0, 0.0]),
+        (7, 1, [1.0, 0.0, 0.0, 0.0]),
+        (8, 1, [1.0, 0.0, 0.0, 0.0]),
+        (9, 1, [1.0, 0.0, 0.0, 0.0]),
+        (10, 1, [1.0, 0.0, 0.0, 0.0]),
+    ]
+    for rid, cat, vec in rows:
+        db.execute(
+            "insert into v_part(id, cat, vec) values (?, ?, ?)",
+            [rid, cat, _f32(vec)],
+        )
+
+    q = _f32([1.0, 0.0, 0.0, 0.0])
+    r6 = execute_all(
+        db, "select id, distance from v_part where vec match ? and k = 6", [q]
+    )
+    assert len(r6) == 6
+    assert r6[5]["id"] == 6
+    assert isclose(r6[5]["distance"], 0.001382, rel_tol=1e-3)
+
+    r10 = execute_all(
+        db, "select id, distance from v_part where vec match ? and k = 10", [q]
+    )
+    assert [row["id"] for row in r10[5:]] == [6, 3, 4, 5, 2]
+    assert r10[9]["distance"] is None
+
+    # Unpartitioned vec0 with zero vector at slot 0 and multiple zero vectors
+    db.execute(
+        """
+        create virtual table v_flat using vec0(
+            id integer primary key,
+            vec float[4] distance_metric=cosine
+        )
+        """
+    )
+    for rid, vec in [
+        (1, [0.0, 0.0, 0.0, 0.0]),
+        (2, [0.8, 0.2, 0.0, 0.0]),
+        (3, [0.0, 0.0, 0.0, 0.0]),
+        (4, [0.95, 0.05, 0.0, 0.0]),
+        (5, [1.0, 0.0, 0.0, 0.0]),
+    ]:
+        db.execute("insert into v_flat(id, vec) values (?, ?)", [rid, _f32(vec)])
+
+    rf5 = execute_all(
+        db, "select id, distance from v_flat where vec match ? and k = 5", [q]
+    )
+    assert [row["id"] for row in rf5[:3]] == [5, 4, 2]
+    assert {row["id"] for row in rf5[3:]} == {1, 3}
+    assert all(row["distance"] is None for row in rf5[3:])
+
+
 def rowids_value(buffer: bytearray) -> List[int]:
     assert (len(buffer) % 8) == 0
     n = int(len(buffer) / 8)
