@@ -85,6 +85,12 @@ The remaining 3 characters of the block are `_` fillers.
 
 The remaining 3 characters of the block are `_` fillers.
 
+#### `VEC0_IDXSTR_KIND_KNN_ROWID_EQ` (`'='`)
+
+`argv[i]` is the scalar integer primary-key equality constraint on a flat
+KNN query. It restricts the candidate rows before ranking; SQLite rechecks
+the original equality. The remaining 3 characters are `_` fillers.
+
 #### `VEC0_IDXSTR_KIND_KNN_PARTITON_CONSTRAINT` (`']'`)
 
 `argv[i]` is a "constraint" on a specific partition key.
