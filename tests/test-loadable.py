@@ -1715,6 +1715,33 @@ def test_vec0_create_errors():
     # db.rollback()
 
 
+def test_vec0_knn_scalar_rowid_filter_before_ranking():
+    db = connect(EXT_PATH)
+    db.execute("create virtual table v using vec0(embedding float[2], grp integer)")
+    db.execute("insert into v(rowid, embedding, grp) values (1,'[1,0]',1),(2,'[4,0]',2)")
+    query = "select rowid,distance from v where embedding match '[1,0]' and k=1 and "
+    for predicate in ("rowid = 2", "rowid in (2)", "rowid = 2 AND grp = 2"):
+        assert execute_all(db, query + predicate) == [{"rowid": 2, "distance": 3.0}]
+    assert execute_all(db, query + "rowid = 1 and rowid = 2") == []
+    for value in (None, 2.5, "invalid", b"2", 3):
+        assert execute_all(db, query + "rowid = ?", [value]) == []
+    if SUPPORTS_VTAB_IN:
+        assert execute_all(db, query + "rowid = 2 and rowid in (1,2)") == [
+            {"rowid": 2, "distance": 3.0}
+        ]
+        assert execute_all(db, query + "rowid = 2 and rowid in (1,3)") == []
+
+
+def test_vec0_knn_scalar_rowid_filter_compares_all_64_bits():
+    db = connect(EXT_PATH)
+    db.execute("create virtual table v using vec0(embedding float[1])")
+    db.execute("insert into v(rowid, embedding) values (0,'[3]'), (?, '[0]'), (?, '[1]')",
+               [-(2**63), 2**32])
+    query = "select rowid from v where embedding match '[0]' and k=1 and rowid = ?"
+    for rowid in (0, -(2**63), 2**32):
+        assert execute_all(db, query, [rowid]) == [{"rowid": rowid}]
+
+
 def test_vec0_knn():
     db = connect(EXT_PATH)
     db.execute(

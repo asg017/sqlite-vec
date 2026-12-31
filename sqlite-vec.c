@@ -5953,6 +5953,7 @@ typedef enum  {
   VEC0_IDXSTR_KIND_KNN_MATCH = '{',
   VEC0_IDXSTR_KIND_KNN_K = '}',
   VEC0_IDXSTR_KIND_KNN_ROWID_IN = '[',
+  VEC0_IDXSTR_KIND_KNN_ROWID_EQ = '=',
   // argv[i] is a constraint on a PARTITON KEY column in a KNN query
   // 
   VEC0_IDXSTR_KIND_KNN_PARTITON_CONSTRAINT = ']',
@@ -6156,8 +6157,17 @@ static int vec0BestIndex(sqlite3_vtab *pVTab, sqlite3_index_info *pIdxInfo) {
     sqlite3_str_appendchar(idxStr, 1, VEC0_IDXSTR_KIND_KNN_K);
     sqlite3_str_appendchar(idxStr, 3, '_');
 
+    // The integer primary key can restrict a flat KNN scan to at most one
+    // candidate before ranking. Keep SQLite's own equality check enabled.
+    int useRowidEq = iRowidTerm >= 0 && !p->pkIsText &&
+        p->vector_columns[iMatchVectorTerm].index_type == VEC0_INDEX_TYPE_FLAT;
+    if (useRowidEq) {
+      pIdxInfo->aConstraintUsage[iRowidTerm].argvIndex = argvIndex++;
+      sqlite3_str_appendchar(idxStr, 1, VEC0_IDXSTR_KIND_KNN_ROWID_EQ);
+      sqlite3_str_appendchar(idxStr, 3, '_');
+    }
 #if COMPILER_SUPPORTS_VTAB_IN
-    if (iRowidInTerm >= 0) {
+    if (!useRowidEq && iRowidInTerm >= 0) {
       // already validated as  >= SQLite 3.38 bc iRowidInTerm is only >= 0 when
       // vtabIn == 1
       sqlite3_vtab_in(pIdxInfo, iRowidInTerm, 1);
@@ -7348,6 +7358,7 @@ int vec0Filter_knn_chunks_iter(vec0_vtab *p, sqlite3_stmt *stmtChunks,
   assert(numValueEntries == argc);
   int hasMetadataFilters = 0;
   int hasDistanceConstraints = 0;
+  int hasRowidEq = 0;
   for(int i = 0; i < argc; i++) {
     int idx = 1 + (i * 4);
     char kind = idxStr[idx + 0];
@@ -7356,6 +7367,9 @@ int vec0Filter_knn_chunks_iter(vec0_vtab *p, sqlite3_stmt *stmtChunks,
     }
     else if(kind == VEC0_IDXSTR_KIND_KNN_DISTANCE_CONSTRAINT) {
       hasDistanceConstraints = 1;
+    }
+    else if(kind == VEC0_IDXSTR_KIND_KNN_ROWID_EQ) {
+      hasRowidEq = 1;
     }
   }
 
@@ -7440,9 +7454,16 @@ int vec0Filter_knn_chunks_iter(vec0_vtab *p, sqlite3_stmt *stmtChunks,
           continue;
         }
         i64 rowid = chunkRowids[i];
-        void *in = bsearch(&rowid, arrayRowidsIn->z, arrayRowidsIn->length,
-                           sizeof(i64), _cmp);
-        bitmap_set(bmRowids, i, in ? 1 : 0);
+        if (hasRowidEq) {
+          // The scalar predicate has zero or one possible rowid; compare it
+          // directly instead of invoking the IN-list comparator.
+          bitmap_set(bmRowids, i, arrayRowidsIn->length == 1 &&
+                  rowid == *(i64 *)arrayRowidsIn->z);
+        } else {
+          void *in = bsearch(&rowid, arrayRowidsIn->z, arrayRowidsIn->length,
+                             sizeof(i64), _cmp);
+          bitmap_set(bmRowids, i, in ? 1 : 0);
+        }
       }
       bitmap_and_inplace(b, bmRowids, p->chunk_size);
     }
@@ -7844,6 +7865,7 @@ int vec0Filter_knn(vec0_cursor *pCur, vec0_vtab *p, int idxNum,
   int query_idx =-1;
   int k_idx = -1;
   int rowid_in_idx = -1;
+  int rowid_eq_idx = -1;
   for(int i = 0; i < argc; i++) {
     if(idxStr[1 + (i*4)] == VEC0_IDXSTR_KIND_KNN_MATCH) {
       query_idx = i;
@@ -7853,6 +7875,9 @@ int vec0Filter_knn(vec0_cursor *pCur, vec0_vtab *p, int idxNum,
     }
     if(idxStr[1 + (i*4)] == VEC0_IDXSTR_KIND_KNN_ROWID_IN) {
       rowid_in_idx = i;
+    }
+    if(idxStr[1 + (i*4)] == VEC0_IDXSTR_KIND_KNN_ROWID_EQ) {
+      rowid_eq_idx = i;
     }
   }
   assert(query_idx >= 0);
@@ -7914,6 +7939,30 @@ int vec0Filter_knn(vec0_cursor *pCur, vec0_vtab *p, int idxNum,
     pCur->query_plan = VEC0_QUERY_PLAN_KNN;
     rc = SQLITE_OK;
     goto cleanup;
+  }
+
+  if (rowid_eq_idx >= 0) {
+    arrayRowidsIn = sqlite3_malloc(sizeof(*arrayRowidsIn));
+    if (!arrayRowidsIn) {
+      rc = SQLITE_NOMEM;
+      goto cleanup;
+    }
+    memset(arrayRowidsIn, 0, sizeof(*arrayRowidsIn));
+    rc = array_init(arrayRowidsIn, sizeof(i64), 1);
+    if (rc != SQLITE_OK) {
+      goto cleanup;
+    }
+    sqlite3_value *value = argv[rowid_eq_idx];
+    // Apply numeric affinity before taking a potential matching integer.
+    // SQLite rechecks the original comparison; nonintegral values never match.
+    int type = sqlite3_value_numeric_type(value);
+    if (type == SQLITE_INTEGER || type == SQLITE_FLOAT) {
+      i64 rowid = sqlite3_value_int64(value);
+      rc = array_append(arrayRowidsIn, &rowid);
+      if (rc != SQLITE_OK) {
+        goto cleanup;
+      }
+    }
   }
 
 // handle when a `rowid in (...)` operation was provided
